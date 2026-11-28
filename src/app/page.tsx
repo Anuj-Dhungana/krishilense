@@ -1,4 +1,5 @@
 import HomeClient from "./home-client";
+import { Suspense } from "react";
 import { unstable_cache } from "next/cache";
 import { db } from "../db";
 import * as schema from "../db/schema";
@@ -48,11 +49,21 @@ const getCachedMarketsList = unstable_cache(
   { revalidate: 86400, tags: ["markets"] }
 );
 
-export default async function Home({
-  searchParams,
-}: {
+type HomeProps = {
   searchParams: Promise<{ market?: string; category?: string; date?: string }>;
-}) {
+};
+
+export default function Home(props: HomeProps) {
+  return (
+    <Suspense fallback={<HomeSkeleton />}>
+      <HomeContent {...props} />
+    </Suspense>
+  );
+}
+
+async function HomeContent({
+  searchParams,
+}: HomeProps) {
   const { market: urlMarket, category: urlCategory, date: urlDate } = await searchParams;
   const activeMarketSlug = urlMarket || "kalimati";
   // Category param in URL is either "all" or a Nepali category string
@@ -172,5 +183,58 @@ export default async function Home({
       categoryPills={categoryPills}
       initialPrices={rawPrices}
     />
+  );
+}
+
+function HomeSkeleton() {
+  return (
+    <main
+      className="mx-auto max-w-6xl space-y-6 px-4 py-8"
+      role="status"
+      aria-busy="true"
+    >
+      <span className="sr-only">Loading market prices</span>
+
+      <section className="h-40 animate-pulse rounded-xl border border-emerald-100 bg-emerald-50 p-6" aria-hidden="true">
+        <div className="h-3 w-48 rounded bg-emerald-200" />
+        <div className="mt-5 h-8 w-2/3 rounded bg-emerald-200" />
+        <div className="mt-4 h-4 w-1/3 rounded bg-emerald-200" />
+      </section>
+
+      <section className="grid animate-pulse grid-cols-2 gap-3 lg:grid-cols-5" aria-hidden="true">
+        {Array.from({ length: 5 }, (_, index) => (
+          <div key={index} className="h-28 rounded-xl border border-slate-200 bg-white p-4">
+            <div className="h-3 w-2/3 rounded bg-slate-200" />
+            <div className="mt-4 h-6 w-1/2 rounded bg-slate-200" />
+            <div className="mt-3 h-3 w-3/4 rounded bg-slate-200" />
+          </div>
+        ))}
+      </section>
+
+      <section className="animate-pulse rounded-xl border border-slate-200 bg-white p-3" aria-hidden="true">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
+          {Array.from({ length: 5 }, (_, index) => (
+            <div key={index} className="h-10 rounded-lg bg-slate-200" />
+          ))}
+        </div>
+      </section>
+
+      <section className="animate-pulse overflow-hidden rounded-xl border border-slate-200 bg-white" aria-hidden="true">
+        <div className="h-11 border-b border-slate-200 bg-slate-100" />
+        {Array.from({ length: 7 }, (_, index) => (
+          <div key={index} className="flex h-[72px] items-center gap-4 border-b border-slate-100 px-4 last:border-b-0">
+            <div className="h-12 w-12 shrink-0 rounded-lg bg-slate-200" />
+            <div className="flex-1 space-y-2">
+              <div className="h-4 w-1/2 rounded bg-slate-200" />
+              <div className="h-3 w-1/3 rounded bg-slate-200" />
+            </div>
+            <div className="hidden h-4 w-20 rounded bg-slate-200 sm:block" />
+            <div className="h-4 w-20 rounded bg-slate-200" />
+            <div className="hidden h-4 w-20 rounded bg-slate-200 md:block" />
+            <div className="hidden h-4 w-20 rounded bg-slate-200 lg:block" />
+          </div>
+        ))}
+      </section>
+    </main>
   );
 }
