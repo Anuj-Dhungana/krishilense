@@ -2,7 +2,6 @@
 
 import Link from "next/link";
 import Image from "next/image";
-import { useRouter } from "next/navigation";
 import { CalendarDays, Filter, Leaf, MapPin, Search, Store, Tag, TrendingUp } from "lucide-react";
 import { useRef, useState } from "react";
 import { useLanguage, CATEGORY_NE_TO_KEY, type TranslationKey } from "../lib/i18n";
@@ -39,7 +38,7 @@ interface Props {
   currentMarket: MarketItem | null;
   dateInfo: { date_ad: string; bs_date: string; updated_at: string } | null;
   categoryPills: CategoryPill[];
-  filteredPrices: PriceRow[];
+  initialPrices: PriceRow[];
 }
 
 // Map Nepali category DB string to its English translation
@@ -82,21 +81,49 @@ export default function HomeClient({
   currentMarket,
   dateInfo,
   categoryPills,
-  filteredPrices,
+  initialPrices,
 }: Props) {
   const { t, lang, formatPrice, formatCount, formatDate } = useLanguage();
-  const router = useRouter();
   const [search, setSearch] = useState("");
   const [unit, setUnit] = useState("all");
   const [date, setDate] = useState(dateInfo?.date_ad || "");
+  const [selectedMarket, setSelectedMarket] = useState(activeMarketSlug);
+  const [selectedCategory, setSelectedCategory] = useState(activeCategory);
+  const [appliedMarket, setAppliedMarket] = useState(activeMarketSlug);
+  const [appliedCategory, setAppliedCategory] = useState(activeCategory);
+  const [priceRows, setPriceRows] = useState(initialPrices);
+  const [marketInfo, setMarketInfo] = useState(currentMarket);
+  const [activeDateInfo, setActiveDateInfo] = useState(dateInfo);
+  const [isLoadingPrices, setIsLoadingPrices] = useState(false);
+  const [priceListError, setPriceListError] = useState("");
   const [showPriceScrollbar, setShowPriceScrollbar] = useState(false);
   const scrollbarTimeout = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const marketDisplayName =
     lang === "ne"
-      ? currentMarket?.name_ne || "कृषि थोक बजार"
-      : currentMarket?.name_en || "Agricultural Wholesale Market";
+      ? marketInfo?.name_ne || "कृषि थोक बजार"
+      : marketInfo?.name_en || "Agricultural Wholesale Market";
 
+  const filteredPrices = priceRows.filter(
+    (item) =>
+      appliedCategory === "all" ||
+      item.category_ne?.trim() === appliedCategory ||
+      item.category_ne?.includes(appliedCategory)
+  );
+  const categoryCounts = new Map<string, number>();
+  for (const item of priceRows) {
+    const category = item.category_ne?.trim();
+    if (category) categoryCounts.set(category, (categoryCounts.get(category) || 0) + 1);
+  }
+  const categoryOptions = [
+    { labelNe: "all", count: priceRows.length },
+    ...categoryPills
+      .filter(({ labelNe }) => labelNe !== "all")
+      .map(({ labelNe }) => ({ labelNe, count: categoryCounts.get(labelNe) || 0 })),
+    ...Array.from(categoryCounts)
+      .filter(([labelNe]) => !categoryPills.some((pill) => pill.labelNe === labelNe))
+      .map(([labelNe, count]) => ({ labelNe, count })),
+  ];
   const units = Array.from(new Set(filteredPrices.map((item) => item.canonical_unit))).filter(Boolean);
   const cheapestItem = filteredPrices.reduce<PriceRow | null>(
     (cheapest, item) =>
@@ -114,15 +141,15 @@ export default function HomeClient({
   );
   const getItemName = (item: PriceRow | null) =>
     item ? (lang === "ne" ? item.commodity_name_ne : item.commodity_name_en || item.commodity_name_ne) : "—";
-  const latestUpdate = dateInfo?.date_ad ? formatDate(dateInfo.date_ad) : t("home_today");
-  const latestUpdateBs = dateInfo?.bs_date ? formatDate(dateInfo.bs_date) : "—";
-  const updatedTime = dateInfo
+  const latestUpdate = activeDateInfo?.date_ad ? formatDate(activeDateInfo.date_ad) : t("home_today");
+  const latestUpdateBs = activeDateInfo?.bs_date ? formatDate(activeDateInfo.bs_date) : "—";
+  const updatedTime = activeDateInfo
     ? new Intl.DateTimeFormat(lang === "ne" ? "ne-NP" : "en-US", {
         timeZone: "Asia/Kathmandu",
         hour: "numeric",
         minute: "2-digit",
         hour12: true,
-      }).format(new Date(dateInfo.updated_at))
+      }).format(new Date(activeDateInfo.updated_at))
     : "";
   const visiblePrices = filteredPrices.filter((item) => {
     const query = search.trim().toLowerCase();
@@ -132,13 +159,48 @@ export default function HomeClient({
     return matchesSearch && matchesUnit;
   });
 
-  function applyFilters(event: React.FormEvent<HTMLFormElement>) {
+  async function applyFilters(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const params = new URLSearchParams();
-    params.set("market", activeMarketSlug);
-    if (activeCategory !== "all") params.set("category", activeCategory);
-    if (date) params.set("date", date);
-    router.push(`/?${params.toString()}`);
+    setIsLoadingPrices(true);
+    setPriceListError("");
+
+    try {
+      const params = new URLSearchParams({ market: selectedMarket });
+      if (date) params.set("date", date);
+      const response = await fetch(`/api/prices/list?${params.toString()}`);
+      const result: {
+        success: boolean;
+        error?: string;
+        market?: MarketItem;
+        dateInfo?: { date_ad: string; bs_date: string; updated_at: string } | null;
+        prices?: PriceRow[];
+      } = await response.json();
+
+      if (!response.ok || !result.success || !result.market || !result.prices) {
+        throw new Error(result.error || "Failed to load market prices");
+      }
+
+      setPriceRows(result.prices);
+      setMarketInfo(result.market);
+      setActiveDateInfo(result.dateInfo || null);
+      setAppliedMarket(selectedMarket);
+      setAppliedCategory(selectedCategory);
+      setUnit("all");
+
+      const urlParams = new URLSearchParams({ market: selectedMarket });
+      if (selectedCategory !== "all") urlParams.set("category", selectedCategory);
+      if (date) urlParams.set("date", date);
+      window.history.replaceState(null, "", `/?${urlParams.toString()}`);
+    } catch (error: unknown) {
+      console.error("Failed to load filtered market prices:", error);
+      setPriceListError(
+        lang === "ne"
+          ? "बजार मूल्य लोड गर्न सकिएन। कृपया फेरि प्रयास गर्नुहोस्।"
+          : "Could not load market prices. Please try again."
+      );
+    } finally {
+      setIsLoadingPrices(false);
+    }
   }
 
   function handlePriceListScroll() {
@@ -174,7 +236,7 @@ export default function HomeClient({
           <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-slate-600">
             <span className="inline-flex items-center gap-1">
               <MapPin className="h-3.5 w-3.5 text-emerald-700" aria-hidden="true" />
-              {lang === "ne" ? (currentMarket?.district.name_ne || "नेपाल") : (currentMarket?.district.name_en || "Nepal")}
+              {lang === "ne" ? (marketInfo?.district.name_ne || "नेपाल") : (marketInfo?.district.name_en || "Nepal")}
             </span>
             <span className="inline-flex items-center gap-1"><CalendarDays className="h-3.5 w-3.5 text-emerald-700" aria-hidden="true" />{latestUpdate}</span>
             <span className="text-slate-600 font-medium" suppressHydrationWarning>
@@ -211,14 +273,14 @@ export default function HomeClient({
 
         <label className="text-[10px] font-semibold text-slate-500">
           {lang === "ne" ? "वर्ग" : "Category"}
-          <select value={activeCategory} onChange={(event) => router.push(`/?market=${activeMarketSlug}&category=${encodeURIComponent(event.target.value)}`)} className="mt-1 w-full h-10 rounded-lg border border-slate-200 bg-white px-3 text-xs text-slate-700">
-            {categoryPills.map(({ labelNe }) => <option key={labelNe} value={labelNe}>{translateCategoryLabel(labelNe, t)}</option>)}
+          <select value={selectedCategory} onChange={(event) => setSelectedCategory(event.target.value)} className="mt-1 w-full h-10 rounded-lg border border-slate-200 bg-white px-3 text-xs text-slate-700">
+            {categoryOptions.map(({ labelNe, count }) => <option key={labelNe} value={labelNe}>{translateCategoryLabel(labelNe, t)} ({formatCount(count)})</option>)}
           </select>
         </label>
 
         <label className="text-[10px] font-semibold text-slate-500">
           {lang === "ne" ? "बजार" : "Market"}
-          <select value={activeMarketSlug} onChange={(event) => router.push(`/?market=${event.target.value}&category=${encodeURIComponent(activeCategory)}`)} className="mt-1 w-full h-10 rounded-lg border border-slate-200 bg-white px-3 text-xs text-slate-700">
+          <select value={selectedMarket} onChange={(event) => setSelectedMarket(event.target.value)} className="mt-1 w-full h-10 rounded-lg border border-slate-200 bg-white px-3 text-xs text-slate-700">
             {marketsList.map((marketItem) => <option key={marketItem.public_slug} value={marketItem.public_slug}>{lang === "ne" ? marketItem.name_ne : marketItem.name_en}</option>)}
           </select>
         </label>
@@ -236,16 +298,25 @@ export default function HomeClient({
           <input type="date" value={date} onChange={(event) => setDate(event.target.value)} className="mt-1 w-full h-10 rounded-lg border border-slate-200 bg-white px-3 text-xs text-slate-700" />
         </label>
 
-        <button type="submit" className="h-10 rounded-lg bg-emerald-700 px-4 text-xs font-bold text-white shadow-sm transition-colors hover:bg-emerald-800 inline-flex items-center justify-center gap-2">
+        <button type="submit" disabled={isLoadingPrices} className="h-10 rounded-lg bg-emerald-700 px-4 text-xs font-bold text-white shadow-sm transition-colors hover:bg-emerald-800 disabled:cursor-wait disabled:opacity-70 inline-flex items-center justify-center gap-2">
           <Filter className="h-3.5 w-3.5" aria-hidden="true" />
-          {lang === "ne" ? "फिल्टर लागू गर्नुहोस्" : "Apply Filters"}
+          {isLoadingPrices
+            ? (lang === "ne" ? "लोड हुँदैछ..." : "Loading...")
+            : (lang === "ne" ? "फिल्टर लागू गर्नुहोस्" : "Apply Filters")}
         </button>
       </form>
+
+      {priceListError && <p role="alert" className="text-sm text-red-700">{priceListError}</p>}
 
       <div className="flex items-center justify-between">
         <h2 className="inline-flex items-center gap-2 text-lg font-bold text-emerald-950">
           <TrendingUp className="h-5 w-5 text-emerald-700" aria-hidden="true" />
           {lang === "ne" ? "आजको बजार मूल्य" : "Market Price List"}
+          {isLoadingPrices && (
+            <span className="text-xs font-normal text-slate-500" aria-live="polite">
+              {lang === "ne" ? "मूल्य सूची अद्यावधिक हुँदैछ..." : "Updating price list..."}
+            </span>
+          )}
         </h2>
         <span className="text-xs text-slate-500">{formatCount(visiblePrices.length)} {lang === "ne" ? "उपज" : "items"}</span>
       </div>
@@ -254,6 +325,7 @@ export default function HomeClient({
       <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
         <div
           className="price-list-scroll max-h-[680px] overflow-auto"
+          aria-busy={isLoadingPrices}
           data-scrolling={showPriceScrollbar ? "true" : undefined}
           onScroll={handlePriceListScroll}
         >
@@ -300,7 +372,7 @@ export default function HomeClient({
                       </td>
                       <td className="py-3 px-4 font-medium text-slate-900">
                         <Link
-                          href={`/commodity/${item.commodity_code}?market=${activeMarketSlug}`}
+                          href={`/commodity/${item.commodity_code}?market=${appliedMarket}`}
                           className="hover:text-emerald-700 flex flex-col"
                         >
                           <span className="font-semibold text-emerald-950 hover:text-emerald-700">

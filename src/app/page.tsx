@@ -162,14 +162,6 @@ export default async function Home({
       .map((cat) => ({ labelNe: cat, count: categoryCounts.get(cat)! })),
   ];
 
-  // 6. Filter prices by category
-  const filteredPrices =
-    activeCategory === ALL_SENTINEL
-      ? rawPrices
-      : rawPrices.filter(
-          (p) => p.category_ne?.trim() === activeCategory || p.category_ne?.includes(activeCategory)
-        );
-
   return (
     <HomeClient
       marketsList={marketsList}
@@ -178,7 +170,7 @@ export default async function Home({
       currentMarket={currentMarket ?? null}
       dateInfo={dateInfo}
       categoryPills={categoryPills}
-      filteredPrices={filteredPrices}
+      initialPrices={rawPrices}
     />
   );
 }
