@@ -122,9 +122,6 @@ export default function ChartsDetail({
               <h2 className="text-xl sm:text-2xl font-extrabold text-slate-900">
                 {commodityName}
               </h2>
-              <span className="text-[11px] font-mono px-2 py-0.5 bg-slate-100 text-slate-600 rounded-md border border-slate-200">
-                #{commodity.code}
-              </span>
             </div>
             <p className="text-slate-500 text-xs sm:text-sm mt-0.5 flex items-center gap-1.5 flex-wrap">
               <span>{categoryDisplay}</span>

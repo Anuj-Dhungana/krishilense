@@ -83,7 +83,7 @@ export default function ChartSelectors({
                   .filter((c) => c.categoryNe === cat)
                   .map((c) => (
                     <option key={c.code} value={c.code}>
-                      {lang === "ne" ? c.nameNe : (c.nameEn || c.nameNe)} ({c.code})
+                      {lang === "ne" ? c.nameNe : (c.nameEn || c.nameNe)}
                     </option>
                   ))}
               </optgroup>
