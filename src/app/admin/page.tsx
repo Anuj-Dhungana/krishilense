@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { Languages } from "lucide-react";
 import { getCropIconUrl, getCommodityThumbnail } from "../../lib/crop-icons";
 import { CATEGORY_NE_TO_KEY, useLanguage } from "../../lib/i18n";
+import MarketPriceBlobLoader from "../../components/market-price-blob-loader";
 
 interface AdminCommodity {
   id: number;
@@ -387,8 +388,8 @@ export default function AdminPage() {
               <tbody className="divide-y divide-slate-100">
                 {loading ? (
                   <tr>
-                    <td colSpan={5} className="py-12 text-center text-slate-400">
-                      {t("admin_loading")}
+                    <td colSpan={5}>
+                      <MarketPriceBlobLoader label={t("admin_loading")} />
                     </td>
                   </tr>
                 ) : filtered.length > 0 ? (

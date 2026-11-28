@@ -4,6 +4,7 @@ import { useState, useEffect } from "react";
 import { useSearchParams } from "next/navigation";
 import { Suspense } from "react";
 import { useLanguage } from "../../lib/i18n";
+import MarketPriceBlobLoader from "../../components/market-price-blob-loader";
 
 interface CommodityItem {
   code: string;
@@ -180,7 +181,7 @@ function CompareContent() {
             </span>
           </div>
 
-          <div className="overflow-x-auto">
+          <div className="overflow-x-auto" aria-busy={loading}>
             <table className="w-full text-left border-collapse text-sm">
               <thead>
                 <tr className="border-b bg-slate-50 text-slate-700 font-semibold text-xs uppercase tracking-wider">
@@ -194,8 +195,10 @@ function CompareContent() {
               <tbody className="divide-y divide-slate-100">
                 {loading ? (
                   <tr>
-                    <td colSpan={5} className="py-12 text-center text-slate-400">
-                      {t("compare_loading")}
+                    <td colSpan={5}>
+                      <MarketPriceBlobLoader
+                        label={lang === "ne" ? "बजार मूल्य तुलना लोड हुँदैछ" : "Loading market price comparison"}
+                      />
                     </td>
                   </tr>
                 ) : data?.data && data.data.length > 0 ? (
@@ -272,9 +275,9 @@ function CompareContent() {
 
 function LoadingFallback() {
   return (
-    <div className="min-h-screen bg-slate-50 px-4 py-12 text-center text-slate-500">
-      Loading comparison...
-    </div>
+    <main className="flex min-h-[60vh] items-center justify-center px-4 py-8">
+      <MarketPriceBlobLoader label="Loading market comparison" />
+    </main>
   );
 }
 

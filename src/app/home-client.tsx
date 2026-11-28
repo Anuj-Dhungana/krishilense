@@ -6,6 +6,7 @@ import { CalendarDays, Filter, Leaf, MapPin, Search, Store, Tag, TrendingUp } fr
 import { useRef, useState } from "react";
 import { useLanguage, CATEGORY_NE_TO_KEY, type TranslationKey } from "../lib/i18n";
 import { getCropIconUrl, getCommodityThumbnail } from "../lib/crop-icons";
+import MarketPriceBlobLoader from "../components/market-price-blob-loader";
 
 type PriceRow = {
   id: number;
@@ -342,7 +343,15 @@ export default function HomeClient({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {visiblePrices.length > 0 ? (
+              {isLoadingPrices ? (
+                <tr>
+                  <td colSpan={7}>
+                    <MarketPriceBlobLoader
+                      label={lang === "ne" ? "बजार मूल्य लोड हुँदैछ" : "Loading market prices"}
+                    />
+                  </td>
+                </tr>
+              ) : visiblePrices.length > 0 ? (
                 visiblePrices.map((item) => {
                   const commodityName = lang === "ne"
                     ? item.commodity_name_ne

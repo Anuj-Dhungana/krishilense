@@ -4,22 +4,19 @@ import { useState } from "react";
 import dynamic from "next/dynamic";
 import { CalendarDays, Info, LineChart } from "lucide-react";
 import { useLanguage } from "../../../lib/i18n";
+import MarketPriceBlobLoader from "../../../components/market-price-blob-loader";
 import CropCalendarCard from "./crop-calendar-card";
 
 const SeasonalChart = dynamic(() => import("./seasonal-chart"), {
   loading: () => (
-    <div className="h-72 w-full rounded-2xl bg-slate-100 animate-pulse flex items-center justify-center text-slate-400 text-xs">
-      चार्ट लोड हुँदैछ...
-    </div>
+    <MarketPriceBlobLoader label="चार्ट लोड हुँदैछ / Loading chart" />
   ),
   ssr: false,
 });
 
 const DailyTrendChart = dynamic(() => import("./daily-trend-chart"), {
   loading: () => (
-    <div className="h-72 w-full rounded-2xl bg-slate-100 animate-pulse flex items-center justify-center text-slate-400 text-xs">
-      दैनिक ट्रेन्ड लोड हुँदैछ...
-    </div>
+    <MarketPriceBlobLoader label="दैनिक ट्रेन्ड लोड हुँदैछ / Loading daily trend" />
   ),
   ssr: false,
 });

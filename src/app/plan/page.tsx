@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import { useLanguage } from "../../lib/i18n";
 import { getCropIconUrl, getCommodityThumbnail } from "../../lib/crop-icons";
+import MarketPriceBlobLoader from "../../components/market-price-blob-loader";
 
 interface RecommendedCrop {
   cropNameEn: string;
@@ -309,7 +310,11 @@ export default function PlanPage() {
       <section className="mx-auto max-w-7xl space-y-6 px-4 pb-12 pt-12 sm:px-6 lg:px-8">
 
       {/* Results Section */}
-      {results && (
+      {loading ? (
+        <MarketPriceBlobLoader
+          label={lang === "ne" ? "सिफारिस विश्लेषण लोड हुँदैछ" : "Loading crop recommendations"}
+        />
+      ) : results && (
         <div className="space-y-6 pt-2">
           <div className="flex flex-col justify-between gap-4 border-b border-[#DCEBE4] pb-5 lg:flex-row lg:items-end">
             <div>
