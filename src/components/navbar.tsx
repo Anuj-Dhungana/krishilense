@@ -60,7 +60,7 @@ export default function Navbar() {
             <span className="block text-base sm:text-lg lg:text-xl font-extrabold tracking-tight text-emerald-950">
               {t("brand_name")}
             </span>
-            <p className="hidden xl:block text-[10px] font-medium text-slate-500">
+            <p className="hidden xl:block text-xs font-medium text-slate-500">
               {t("brand_tagline")}
             </p>
           </div>
@@ -78,7 +78,7 @@ export default function Navbar() {
                   href={link.href}
                   className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 xl:px-3.5 py-2 transition-colors ${
                     isActive
-                      ? "border border-emerald-200 bg-emerald-50 font-bold text-emerald-900 shadow-2xs"
+                      ? "border border-emerald-200 bg-emerald-50 font-bold text-emerald-700 shadow-2xs"
                       : "text-slate-600 hover:bg-slate-100 hover:text-emerald-700"
                   }`}
                 >
@@ -94,7 +94,7 @@ export default function Navbar() {
             id="lang-toggle-btn"
             onClick={toggleLang}
             title={lang === "ne" ? "Switch to English" : "नेपालीमा हेर्नुहोस्"}
-            className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-bold text-slate-700 shadow-2xs transition-colors hover:border-emerald-300 hover:bg-emerald-50 hover:text-emerald-800"
+            className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-bold text-slate-600 shadow-2xs transition-colors hover:border-emerald-300 hover:bg-emerald-50 hover:text-emerald-700"
             aria-label="Toggle language"
           >
             <Languages className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
@@ -107,7 +107,7 @@ export default function Navbar() {
           <button
             onClick={toggleLang}
             title={lang === "ne" ? "Switch to English" : "नेपालीमा हेर्नुहोस्"}
-            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-bold text-slate-700 shadow-2xs transition-colors hover:border-emerald-300 hover:bg-emerald-50 hover:text-emerald-800"
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-bold text-slate-600 shadow-2xs transition-colors hover:border-emerald-300 hover:bg-emerald-50 hover:text-emerald-700"
             aria-label="Toggle language"
           >
             <Languages className="h-3.5 w-3.5 text-emerald-700" aria-hidden="true" />
@@ -118,7 +118,7 @@ export default function Navbar() {
             onClick={() => setIsOpen(!isOpen)}
             aria-label={isOpen ? "Close menu" : "Open menu"}
             aria-expanded={isOpen}
-            className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 text-slate-700 transition-colors hover:bg-emerald-50 hover:text-emerald-800 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+            className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 text-slate-600 transition-colors hover:bg-emerald-50 hover:text-emerald-700 focus:outline-none focus:ring-2 focus:ring-emerald-500"
           >
             {isOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
           </button>
@@ -146,8 +146,8 @@ export default function Navbar() {
                     onClick={() => setIsOpen(false)}
                     className={`flex items-center justify-between rounded-xl px-3.5 py-3 text-sm font-semibold transition-colors ${
                       isActive
-                        ? "border border-emerald-200 bg-emerald-50 font-bold text-emerald-900"
-                        : "text-slate-700 hover:bg-slate-50 hover:text-emerald-700"
+                        ? "border border-emerald-200 bg-emerald-50 font-bold text-emerald-700"
+                        : "text-slate-600 hover:bg-slate-50 hover:text-emerald-700"
                     }`}
                   >
                     <div className="flex items-center gap-3">
@@ -175,7 +175,7 @@ export default function Navbar() {
                   toggleLang();
                   setIsOpen(false);
                 }}
-                className="font-bold text-emerald-700 underline underline-offset-2 hover:text-emerald-800"
+                className="font-bold text-emerald-700 underline underline-offset-2 hover:text-emerald-700"
               >
                 {lang === "ne" ? "Switch to English" : "नेपालीमा हेर्नुहोस्"}
               </button>

@@ -9,7 +9,7 @@ export default function MethodologyContent() {
   return (
     <main className="max-w-5xl mx-auto px-4 py-8 space-y-8">
       <div className="border-b pb-4">
-        <span className="text-xs font-bold text-emerald-700 uppercase tracking-wider">
+        <span className="text-xs font-bold text-emerald-700">
           {t("meth_badge")}
         </span>
         <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 mt-1">
@@ -28,7 +28,7 @@ export default function MethodologyContent() {
             <p className="text-xs sm:text-sm text-amber-900 leading-relaxed">
               {t("meth_scope_desc")}
             </p>
-            <div className="text-xs text-amber-800 space-y-1 pt-1 bg-amber-100/60 p-3 rounded-xl border border-amber-200">
+            <div className="text-xs text-amber-900 space-y-1 pt-1 bg-amber-100/60 p-3 rounded-xl border border-amber-200">
               <p>{t("meth_scope_benchmark")}</p>
               <p>{t("meth_scope_curve")}</p>
             </div>
@@ -37,7 +37,7 @@ export default function MethodologyContent() {
       </section>
 
       <section className="bg-white rounded-2xl p-6 border border-slate-200 shadow-sm space-y-5">
-        <div className="flex items-center gap-2 text-emerald-800 border-b pb-3">
+        <div className="flex items-center gap-2 text-emerald-700 border-b pb-3">
           <span className="text-xl">🏛</span>
           <h2 className="text-lg font-bold text-slate-900">{t("meth_s1_title")}</h2>
         </div>
@@ -60,7 +60,7 @@ export default function MethodologyContent() {
 
       <section className="bg-white rounded-2xl p-6 border border-slate-200 shadow-sm space-y-4">
         <SectionHeading icon="📐" title={t("meth_s3_title")} />
-        <div className="space-y-4 text-xs sm:text-sm text-slate-700">
+        <div className="space-y-4 text-xs sm:text-sm text-slate-600">
           <AnalysisItem title={t("meth_spi_title")} description={t("meth_spi_desc")} formula={t("meth_spi_formula")} note={t("meth_spi_note")} color="border-emerald-600" />
           <AnalysisItem title={t("meth_cv_title")} description={t("meth_cv_desc")} items={[t("meth_cv_daily"), t("meth_cv_annual")]} color="border-amber-500" />
           <AnalysisItem title={t("meth_hcs_title")} description={t("meth_hcs_desc")} items={[t("meth_hcs_high"), t("meth_hcs_moderate"), t("meth_hcs_preliminary")]} color="border-blue-600" />
@@ -71,10 +71,10 @@ export default function MethodologyContent() {
         <SectionHeading icon={<Target className="h-5 w-5" aria-hidden="true" />} title={t("meth_s4_title")} />
         <p className="text-xs sm:text-sm text-slate-600">{t("meth_s4_desc")}</p>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-          <CohortCard title={t("meth_cohort_a")} description={t("meth_cohort_a_desc")} color="border-emerald-300 bg-emerald-50/50 text-emerald-900" />
-          <CohortCard title={t("meth_cohort_b")} description={t("meth_cohort_b_desc")} color="border-teal-300 bg-teal-50/50 text-teal-900" />
-          <CohortCard title={t("meth_cohort_c")} description={t("meth_cohort_c_desc")} color="border-amber-300 bg-amber-50/50 text-amber-900" />
-          <CohortCard title={t("meth_cohort_d")} description={t("meth_cohort_d_desc")} color="border-slate-300 bg-slate-100 text-slate-800" />
+          <CohortCard title={t("meth_cohort_a")} description={t("meth_cohort_a_desc")} color="border-emerald-300 bg-emerald-50/50" />
+          <CohortCard title={t("meth_cohort_b")} description={t("meth_cohort_b_desc")} color="border-teal-300 bg-teal-50/50" />
+          <CohortCard title={t("meth_cohort_c")} description={t("meth_cohort_c_desc")} color="border-amber-300 bg-amber-50/50" />
+          <CohortCard title={t("meth_cohort_d")} description={t("meth_cohort_d_desc")} color="border-slate-300 bg-slate-100" />
         </div>
       </section>
 
@@ -87,7 +87,7 @@ export default function MethodologyContent() {
         </div>
       </section>
 
-      <footer className="text-center text-xs text-slate-400 space-y-1 pt-4 border-t">
+      <footer className="text-center text-xs text-slate-500 space-y-1 pt-4 border-t">
         <p>{t("meth_tech_version")} <span className="font-mono text-slate-600">v1.1-phase3.4-A1</span> • {t("meth_param_config")} <span className="font-mono text-slate-600">param-v1.0-defaults</span></p>
         <p>{t("meth_platform_tag")}</p>
       </footer>
@@ -109,10 +109,10 @@ function SourceCard({ title, description, badge, scope, href }: { title: string;
     <div className="p-4 rounded-xl border border-slate-200 bg-slate-50/50 space-y-2">
       <div className="flex items-center justify-between gap-2">
         <h3 className="font-bold text-slate-900 text-sm">{title}</h3>
-        <span className="px-2 py-0.5 bg-emerald-100 text-emerald-800 text-[10px] font-bold rounded whitespace-nowrap">{badge}</span>
+        <span className="px-2 py-0.5 bg-emerald-100 text-emerald-800 text-xs font-bold rounded whitespace-nowrap">{badge}</span>
       </div>
       <p className="text-xs text-slate-600 leading-relaxed">{description}</p>
-      <div className="text-[11px] text-slate-500 pt-1 flex items-center justify-between border-t border-slate-200/60 gap-2">
+      <div className="text-xs text-slate-500 pt-1 flex items-center justify-between border-t border-slate-200/60 gap-2">
         <span>{scope}</span>
         <a href={href} target="_blank" rel="noreferrer" className="text-emerald-700 underline font-mono">↗</a>
       </div>
@@ -126,7 +126,7 @@ function MethodCard({ title, description, formula, note }: { title: string; desc
       <h3 className="font-bold text-slate-900">{title}</h3>
       <p className="text-xs text-slate-600">{description}</p>
       <div className="font-mono bg-white p-2.5 rounded border text-center text-xs font-bold text-emerald-800 my-2">{formula}</div>
-      <p className="text-[11px] text-slate-400">{note}</p>
+      <p className="text-xs text-slate-500">{note}</p>
     </div>
   );
 }
@@ -136,8 +136,8 @@ function AnalysisItem({ title, description, formula, note, items, color }: { tit
     <div className={`border-l-4 ${color} pl-4 py-1 space-y-1`}>
       <h3 className="font-bold text-slate-900">{title}</h3>
       <p className="text-xs text-slate-600 leading-relaxed">{description}</p>
-      {formula && <p className="font-mono text-xs text-emerald-800 bg-slate-100 p-2 rounded inline-block">{formula}</p>}
-      {note && <p className="text-[11px] text-slate-500 italic">{note}</p>}
+      {formula && <p className="font-mono text-xs text-emerald-700 bg-slate-100 p-2 rounded inline-block">{formula}</p>}
+      {note && <p className="text-xs text-slate-500 italic">{note}</p>}
       {items && <ul className="list-disc list-inside text-xs text-slate-600 space-y-1">{items.map((item) => <li key={item}>{item}</li>)}</ul>}
     </div>
   );

@@ -100,7 +100,7 @@ export default function PwaRegistrar() {
           <p className="truncate text-xs font-extrabold text-emerald-950 sm:text-sm">
             {lang === "ne" ? "KrishiLens मोबाइल एप" : "KrishiLens Mobile App"}
           </p>
-          <p className="truncate text-[11px] text-slate-600">
+          <p className="text-xs leading-snug text-slate-600">
             {lang === "ne"
               ? "होमस्क्रिनमा इन्स्टल गरी छिटो र अफलाइन हेर्नुहोस्"
               : "Install to home screen for fast & offline access"}
@@ -117,7 +117,7 @@ export default function PwaRegistrar() {
           <button
             onClick={() => setIsDismissed(true)}
             aria-label="Dismiss"
-            className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+            className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-600"
           >
             <X className="h-4 w-4" />
           </button>
