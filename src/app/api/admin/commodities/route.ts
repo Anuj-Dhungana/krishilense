@@ -1,11 +1,24 @@
 import { NextResponse, NextRequest } from "next/server";
+import { asc, eq } from "drizzle-orm";
 import { db } from "../../../../db";
 import * as schema from "../../../../db/schema";
-import { asc, eq } from "drizzle-orm";
+import {
+  applyAdminSecurityHeaders,
+  requireAdminSession,
+  verifySameOrigin,
+} from "../../../../lib/admin-auth";
+import { adminCommodityPatchSchema } from "../../../../lib/admin-validation";
 
 export const dynamic = "force-dynamic";
 
-export async function GET() {
+export async function GET(request: NextRequest) {
+  const auth = await requireAdminSession(request);
+  if (!auth.ok) {
+    return applyAdminSecurityHeaders(
+      NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 })
+    );
+  }
+
   try {
     const list = await db
       .select({
@@ -23,90 +36,82 @@ export async function GET() {
         asc(schema.ampisCommodities.code)
       );
 
-    return NextResponse.json({ success: true, data: list });
+    return applyAdminSecurityHeaders(NextResponse.json({ success: true, data: list }));
   } catch (error: unknown) {
-    console.error("Failed to fetch commodities for admin:", error);
-    return NextResponse.json(
-      { success: false, error: "Internal Server Error" },
-      { status: 500 }
+    console.error(
+      "Failed to fetch commodities for admin:",
+      error instanceof Error ? error.message : "Unknown error"
+    );
+    return applyAdminSecurityHeaders(
+      NextResponse.json({ success: false, error: "Internal Server Error" }, { status: 500 })
     );
   }
 }
 
-function normalizeSafeImageUrl(rawUrl: unknown): { ok: true; value: string | null } | { ok: false } {
-  if (rawUrl === null || rawUrl === undefined || rawUrl === "") {
-    return { ok: true, value: null };
-  }
-  if (typeof rawUrl !== "string") {
-    return { ok: false };
-  }
-  const trimmed = rawUrl.trim();
-  if (!trimmed) {
-    return { ok: true, value: null };
-  }
-  if (trimmed.startsWith("/") && !trimmed.startsWith("//")) {
-    return { ok: true, value: trimmed };
-  }
-  if (trimmed.startsWith("data:image/")) {
-    return { ok: true, value: trimmed };
-  }
-  try {
-    const parsed = new URL(trimmed);
-    if (parsed.protocol === "https:" || parsed.protocol === "http:") {
-      return { ok: true, value: trimmed };
-    }
-  } catch {
-    return { ok: false };
-  }
-  return { ok: false };
-}
-
 export async function PATCH(request: NextRequest) {
+  const auth = await requireAdminSession(request);
+  if (!auth.ok) {
+    return applyAdminSecurityHeaders(
+      NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 })
+    );
+  }
+
+  if (!verifySameOrigin(request)) {
+    return applyAdminSecurityHeaders(
+      NextResponse.json({ success: false, error: "Forbidden" }, { status: 403 })
+    );
+  }
+
   try {
-    const body: unknown = await request.json();
-    if (typeof body !== "object" || body === null) {
-      return NextResponse.json({ success: false, error: "Invalid request body" }, { status: 400 });
-    }
-
-    const { code, imageUrl } = body as { code?: unknown; imageUrl?: unknown };
-
-    if (typeof code !== "string" || !code.trim()) {
-      return NextResponse.json(
-        { success: false, error: "Commodity code is required" },
-        { status: 400 }
+    let body: unknown;
+    try {
+      body = await request.json();
+    } catch {
+      return applyAdminSecurityHeaders(
+        NextResponse.json({ success: false, error: "Invalid request body" }, { status: 400 })
       );
     }
 
-    const normalizedUrl = normalizeSafeImageUrl(imageUrl);
-    if (!normalizedUrl.ok) {
-      return NextResponse.json(
-        { success: false, error: "Invalid image URL" },
-        { status: 400 }
+    const parsed = adminCommodityPatchSchema.safeParse(body);
+    if (!parsed.success) {
+      return applyAdminSecurityHeaders(
+        NextResponse.json(
+          {
+            success: false,
+            error: parsed.error.issues[0]?.message || "Invalid commodity image update",
+          },
+          { status: 400 }
+        )
       );
     }
+
+    const { code, imageUrl } = parsed.data;
 
     const updated = await db
       .update(schema.ampisCommodities)
-      .set({ imageUrl: normalizedUrl.value })
-      .where(eq(schema.ampisCommodities.code, code.trim()))
+      .set({ imageUrl })
+      .where(eq(schema.ampisCommodities.code, code))
       .returning({
         code: schema.ampisCommodities.code,
         imageUrl: schema.ampisCommodities.imageUrl,
       });
 
     if (!updated.length) {
-      return NextResponse.json(
-        { success: false, error: "Commodity not found" },
-        { status: 404 }
+      return applyAdminSecurityHeaders(
+        NextResponse.json({ success: false, error: "Commodity not found" }, { status: 404 })
       );
     }
 
-    return NextResponse.json({ success: true, updated: updated[0] });
+    return applyAdminSecurityHeaders(
+      NextResponse.json({ success: true, updated: updated[0] })
+    );
   } catch (error: unknown) {
-    console.error("Failed to update image:", error);
-    return NextResponse.json(
-      { success: false, error: "Internal Server Error" },
-      { status: 500 }
+    console.error(
+      "Failed to update commodity image:",
+      error instanceof Error ? error.message : "Unknown error"
+    );
+    return applyAdminSecurityHeaders(
+      NextResponse.json({ success: false, error: "Internal Server Error" }, { status: 500 })
     );
   }
 }

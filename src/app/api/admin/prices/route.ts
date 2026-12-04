@@ -1,9 +1,15 @@
+import { createHash } from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { and, asc, eq } from "drizzle-orm";
-import { sql } from "drizzle-orm";
 import NepaliDate from "nepali-date-converter";
-import { db } from "../../../../db";
+import { db, getWorkerDb } from "../../../../db";
 import * as schema from "../../../../db/schema";
+import {
+  applyAdminSecurityHeaders,
+  requireAdminSession,
+  verifySameOrigin,
+} from "../../../../lib/admin-auth";
+import { adminPriceCreateSchema } from "../../../../lib/admin-validation";
 
 export const dynamic = "force-dynamic";
 
@@ -18,6 +24,7 @@ function getNepalDate() {
   const [y, m, d] = dateAd.split("-").map(Number);
   const bsDate = new NepaliDate(new Date(y, m - 1, d, 12, 0, 0));
   return {
+    now,
     dateAd,
     bsYear: bsDate.getYear(),
     bsMonth: bsDate.getMonth() + 1,
@@ -25,144 +32,307 @@ function getNepalDate() {
   };
 }
 
-export async function GET() {
+export async function GET(request: NextRequest) {
+  const auth = await requireAdminSession(request);
+  if (!auth.ok) {
+    return applyAdminSecurityHeaders(
+      NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 })
+    );
+  }
+
   try {
     const today = getNepalDate();
     const [markets, commodities, prices] = await Promise.all([
-      db.select({
-        id: schema.markets.id,
-        slug: schema.markets.publicSlug,
-        nameNe: schema.markets.nameNe,
-        nameEn: schema.markets.nameEn,
-      }).from(schema.markets).orderBy(asc(schema.markets.nameEn)),
-      db.select({
-        id: schema.ampisCommodities.id,
-        code: schema.ampisCommodities.code,
-        nameNe: schema.ampisCommodities.nameNe,
-        nameEn: schema.ampisCommodities.nameEn,
-        categoryNe: schema.ampisCommodities.categoryNe,
-        canonicalUnit: schema.ampisCommodities.canonicalUnit,
-      }).from(schema.ampisCommodities).orderBy(
-        asc(schema.ampisCommodities.categoryNe),
-        asc(schema.ampisCommodities.nameEn)
-      ),
-      db.select({
-        marketId: schema.canonicalDailyMarketPrices.marketId,
-        commodityCode: schema.ampisCommodities.code,
-        minPrice: schema.canonicalDailyMarketPrices.minPrice,
-        maxPrice: schema.canonicalDailyMarketPrices.maxPrice,
-        representativePrice: schema.canonicalDailyMarketPrices.representativePrice,
-        sourceSystem: schema.canonicalDailyMarketPrices.sourceSystem,
-        sourceLabel: schema.canonicalDailyMarketPrices.sourceLabel,
-      }).from(schema.canonicalDailyMarketPrices)
-        .innerJoin(schema.ampisCommodities, eq(
-          schema.canonicalDailyMarketPrices.ampisCommodityId,
-          schema.ampisCommodities.id
-        ))
-        .where(and(
-          eq(schema.canonicalDailyMarketPrices.dateAd, today.dateAd),
-          eq(schema.canonicalDailyMarketPrices.isCurrent, true)
-        )),
+      db
+        .select({
+          id: schema.markets.id,
+          slug: schema.markets.publicSlug,
+          nameNe: schema.markets.nameNe,
+          nameEn: schema.markets.nameEn,
+        })
+        .from(schema.markets)
+        .orderBy(asc(schema.markets.nameEn)),
+      db
+        .select({
+          id: schema.ampisCommodities.id,
+          code: schema.ampisCommodities.code,
+          nameNe: schema.ampisCommodities.nameNe,
+          nameEn: schema.ampisCommodities.nameEn,
+          categoryNe: schema.ampisCommodities.categoryNe,
+          canonicalUnit: schema.ampisCommodities.canonicalUnit,
+        })
+        .from(schema.ampisCommodities)
+        .orderBy(
+          asc(schema.ampisCommodities.categoryNe),
+          asc(schema.ampisCommodities.nameEn)
+        ),
+      db
+        .select({
+          marketId: schema.canonicalDailyMarketPrices.marketId,
+          commodityCode: schema.ampisCommodities.code,
+          minPrice: schema.canonicalDailyMarketPrices.minPrice,
+          maxPrice: schema.canonicalDailyMarketPrices.maxPrice,
+          representativePrice: schema.canonicalDailyMarketPrices.representativePrice,
+          sourceSystem: schema.canonicalDailyMarketPrices.sourceSystem,
+          sourceLabel: schema.canonicalDailyMarketPrices.sourceLabel,
+        })
+        .from(schema.canonicalDailyMarketPrices)
+        .innerJoin(
+          schema.ampisCommodities,
+          eq(schema.canonicalDailyMarketPrices.ampisCommodityId, schema.ampisCommodities.id)
+        )
+        .where(
+          and(
+            eq(schema.canonicalDailyMarketPrices.dateAd, today.dateAd),
+            eq(schema.canonicalDailyMarketPrices.isCurrent, true)
+          )
+        ),
     ]);
 
-    return NextResponse.json({ success: true, data: { ...today, markets, commodities, prices } });
+    return applyAdminSecurityHeaders(
+      NextResponse.json({
+        success: true,
+        data: {
+          dateAd: today.dateAd,
+          bsYear: today.bsYear,
+          bsMonth: today.bsMonth,
+          bsDay: today.bsDay,
+          markets,
+          commodities,
+          prices,
+        },
+      })
+    );
   } catch (error: unknown) {
-    console.error("Failed to fetch admin prices:", error);
-    return NextResponse.json({ success: false, error: "Internal Server Error" }, { status: 500 });
+    console.error(
+      "Failed to fetch admin prices:",
+      error instanceof Error ? error.message : "Unknown error"
+    );
+    return applyAdminSecurityHeaders(
+      NextResponse.json({ success: false, error: "Internal Server Error" }, { status: 500 })
+    );
   }
 }
 
 export async function POST(request: NextRequest) {
+  const auth = await requireAdminSession(request);
+  if (!auth.ok) {
+    return applyAdminSecurityHeaders(
+      NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 })
+    );
+  }
+
+  if (!verifySameOrigin(request)) {
+    return applyAdminSecurityHeaders(
+      NextResponse.json({ success: false, error: "Forbidden" }, { status: 403 })
+    );
+  }
+
   try {
-    const body: unknown = await request.json();
-    if (!body || typeof body !== "object") {
-      return NextResponse.json({ success: false, error: "Invalid request body" }, { status: 400 });
-    }
-
-    const input = body as Record<string, unknown>;
-    const marketSlug = typeof input.marketSlug === "string" ? input.marketSlug.trim() : "";
-    const commodityCode = typeof input.commodityCode === "string" ? input.commodityCode.trim() : "";
-    const sourceLabel = typeof input.sourceLabel === "string" && input.sourceLabel.trim()
-      ? input.sourceLabel.trim()
-      : null;
-    const minPrice = Number(input.minPrice);
-    const maxPrice = Number(input.maxPrice);
-    const representativePrice = Number(input.representativePrice);
-
-    if (!marketSlug || !commodityCode || ![minPrice, maxPrice, representativePrice].every(Number.isFinite) ||
-      minPrice < 0 || maxPrice < minPrice || representativePrice < minPrice || representativePrice > maxPrice) {
-      return NextResponse.json({ success: false, error: "Valid prices and market/commodity are required" }, { status: 400 });
-    }
-
-    const [market] = await db.select({ id: schema.markets.id })
-      .from(schema.markets)
-      .where(eq(schema.markets.publicSlug, marketSlug))
-      .limit(1);
-    const [commodity] = await db.select({
-      id: schema.ampisCommodities.id,
-      canonicalUnit: schema.ampisCommodities.canonicalUnit,
-    }).from(schema.ampisCommodities)
-      .where(eq(schema.ampisCommodities.code, commodityCode))
-      .limit(1);
-    const [observation] = await db.select({ id: schema.sourceObservations.id })
-      .from(schema.sourceObservations)
-      .limit(1);
-
-    if (!market || !commodity) {
-      return NextResponse.json({ success: false, error: "Market or commodity not found" }, { status: 404 });
-    }
-    if (!observation) {
-      return NextResponse.json({ success: false, error: "No source observation is available" }, { status: 500 });
-    }
-
-    const today = getNepalDate();
-    const [currentPrice] = await db.select({
-      sourceSystem: schema.canonicalDailyMarketPrices.sourceSystem,
-    }).from(schema.canonicalDailyMarketPrices)
-      .where(and(
-        eq(schema.canonicalDailyMarketPrices.marketId, market.id),
-        eq(schema.canonicalDailyMarketPrices.ampisCommodityId, commodity.id),
-        eq(schema.canonicalDailyMarketPrices.dateAd, today.dateAd),
-        eq(schema.canonicalDailyMarketPrices.isCurrent, true)
-      ))
-      .limit(1);
-
-    if (currentPrice?.sourceSystem === "AMPIS") {
-      return NextResponse.json(
-        { success: false, error: "AMPIS live price already exists; reference benchmark was not applied" },
-        { status: 409 }
+    let body: unknown;
+    try {
+      body = await request.json();
+    } catch {
+      return applyAdminSecurityHeaders(
+        NextResponse.json({ success: false, error: "Invalid request body" }, { status: 400 })
       );
     }
 
-    const result = await db.execute(sql`
-      INSERT INTO canonical_daily_market_prices (
-        market_id, ampis_commodity_id, date_ad, bs_year, bs_month, bs_day,
-        min_price, max_price, representative_price, price_measure_type,
-        canonical_unit, source_system, source_label, version, is_current, source_observation_id
-      ) VALUES (
-        ${market.id}, ${commodity.id}, ${today.dateAd}, ${today.bsYear}, ${today.bsMonth}, ${today.bsDay},
-        ${minPrice.toFixed(2)}, ${maxPrice.toFixed(2)}, ${representativePrice.toFixed(2)},
-        'MIDPOINT', ${commodity.canonicalUnit}, 'ADMIN_BENCHMARK', ${sourceLabel},
-        1, true, ${observation.id}
-      )
-      ON CONFLICT (market_id, ampis_commodity_id, date_ad) WHERE is_current = true
-      DO UPDATE SET
-        min_price = EXCLUDED.min_price,
-        max_price = EXCLUDED.max_price,
-        representative_price = EXCLUDED.representative_price,
-        price_measure_type = EXCLUDED.price_measure_type,
-        source_system = EXCLUDED.source_system,
-        source_label = EXCLUDED.source_label,
-        created_at = NOW()
-      RETURNING id
-    `);
+    const parsed = adminPriceCreateSchema.safeParse(body);
+    if (!parsed.success) {
+      return applyAdminSecurityHeaders(
+        NextResponse.json(
+          {
+            success: false,
+            error: parsed.error.issues[0]?.message || "Valid prices and market/commodity are required",
+          },
+          { status: 400 }
+        )
+      );
+    }
 
-    const rows = Array.isArray(result)
-      ? (result as Array<{ id?: number }>)
-      : ((result as { rows?: Array<{ id?: number }> }).rows ?? []);
-    return NextResponse.json({ success: true, id: rows[0]?.id ?? null, dateAd: today.dateAd });
+    const { marketSlug, commodityCode, sourceLabel, minPrice, maxPrice, representativePrice } =
+      parsed.data;
+
+    const [market] = await db
+      .select({ id: schema.markets.id })
+      .from(schema.markets)
+      .where(eq(schema.markets.publicSlug, marketSlug))
+      .limit(1);
+    const [commodity] = await db
+      .select({
+        id: schema.ampisCommodities.id,
+        canonicalUnit: schema.ampisCommodities.canonicalUnit,
+      })
+      .from(schema.ampisCommodities)
+      .where(eq(schema.ampisCommodities.code, commodityCode))
+      .limit(1);
+
+    if (!market || !commodity) {
+      return applyAdminSecurityHeaders(
+        NextResponse.json({ success: false, error: "Market or commodity not found" }, { status: 404 })
+      );
+    }
+
+    const today = getNepalDate();
+    const minStr = minPrice.toFixed(2);
+    const maxStr = maxPrice.toFixed(2);
+    const repStr = representativePrice.toFixed(2);
+
+    const payloadJson = JSON.stringify({
+      marketSlug,
+      commodityCode,
+      dateAd: today.dateAd,
+      minPrice: minStr,
+      maxPrice: maxStr,
+      representativePrice: repStr,
+      sourceLabel,
+    });
+    const checksum = createHash("sha256").update(payloadJson).digest("hex");
+
+    const workerDb = getWorkerDb();
+    const txResult = await workerDb.transaction(async (tx) => {
+      const [currentPrice] = await tx
+        .select({
+          id: schema.canonicalDailyMarketPrices.id,
+          version: schema.canonicalDailyMarketPrices.version,
+          sourceSystem: schema.canonicalDailyMarketPrices.sourceSystem,
+        })
+        .from(schema.canonicalDailyMarketPrices)
+        .where(
+          and(
+            eq(schema.canonicalDailyMarketPrices.marketId, market.id),
+            eq(schema.canonicalDailyMarketPrices.ampisCommodityId, commodity.id),
+            eq(schema.canonicalDailyMarketPrices.dateAd, today.dateAd),
+            eq(schema.canonicalDailyMarketPrices.isCurrent, true)
+          )
+        )
+        .limit(1);
+
+      if (currentPrice?.sourceSystem === "AMPIS") {
+        return { conflict: true as const, id: null };
+      }
+
+      const [batch] = await tx
+        .insert(schema.rawIngestionBatches)
+        .values({
+          sourceAdapter: "ADMIN_PORTAL",
+          fetchedAt: today.now,
+          payloadChecksumSha256: checksum,
+          storageKey: `admin/${marketSlug}/${commodityCode}/${today.dateAd}`,
+          rawPayload: payloadJson,
+          status: "SUCCESS",
+          recordsExtractedCount: 1,
+          recordsAcceptedCount: 1,
+          recordsQuarantinedCount: 0,
+        })
+        .returning({ id: schema.rawIngestionBatches.id });
+
+      const [observation] = await tx
+        .insert(schema.sourceObservations)
+        .values({
+          batchId: batch.id,
+          marketId: market.id,
+          ampisCommodityId: commodity.id,
+          sourceSystem: "ADMIN_BENCHMARK",
+          sourceDatasetIdentifier: sourceLabel || "admin_portal_benchmark",
+          observedDateAd: today.dateAd,
+          observedAtTimestamp: today.now,
+          observedPricePrimary: repStr,
+          observedPriceMin: minStr,
+          observedPriceMax: maxStr,
+          priceMeasureType: "MIDPOINT",
+          sourceUnit: commodity.canonicalUnit,
+        })
+        .returning({ id: schema.sourceObservations.id });
+
+      if (currentPrice) {
+        await tx
+          .update(schema.canonicalDailyMarketPrices)
+          .set({
+            isCurrent: false,
+            supersededAt: today.now,
+            supersededReason: `Updated by ADMIN_BENCHMARK batch #${batch.id}`,
+          })
+          .where(eq(schema.canonicalDailyMarketPrices.id, currentPrice.id));
+
+        const [inserted] = await tx
+          .insert(schema.canonicalDailyMarketPrices)
+          .values({
+            marketId: market.id,
+            ampisCommodityId: commodity.id,
+            dateAd: today.dateAd,
+            bsYear: today.bsYear,
+            bsMonth: today.bsMonth,
+            bsDay: today.bsDay,
+            minPrice: minStr,
+            maxPrice: maxStr,
+            representativePrice: repStr,
+            priceMeasureType: "MIDPOINT",
+            canonicalUnit: commodity.canonicalUnit,
+            sourceSystem: "ADMIN_BENCHMARK",
+            sourceLabel,
+            version: currentPrice.version + 1,
+            isCurrent: true,
+            sourceObservationId: observation.id,
+          })
+          .returning({ id: schema.canonicalDailyMarketPrices.id });
+
+        await tx
+          .update(schema.canonicalDailyMarketPrices)
+          .set({ supersededById: inserted.id })
+          .where(eq(schema.canonicalDailyMarketPrices.id, currentPrice.id));
+
+        return { conflict: false as const, id: inserted.id };
+      }
+
+      const [inserted] = await tx
+        .insert(schema.canonicalDailyMarketPrices)
+        .values({
+          marketId: market.id,
+          ampisCommodityId: commodity.id,
+          dateAd: today.dateAd,
+          bsYear: today.bsYear,
+          bsMonth: today.bsMonth,
+          bsDay: today.bsDay,
+          minPrice: minStr,
+          maxPrice: maxStr,
+          representativePrice: repStr,
+          priceMeasureType: "MIDPOINT",
+          canonicalUnit: commodity.canonicalUnit,
+          sourceSystem: "ADMIN_BENCHMARK",
+          sourceLabel,
+          version: 1,
+          isCurrent: true,
+          sourceObservationId: observation.id,
+        })
+        .returning({ id: schema.canonicalDailyMarketPrices.id });
+
+      return { conflict: false as const, id: inserted.id };
+    });
+
+    if (txResult.conflict) {
+      return applyAdminSecurityHeaders(
+        NextResponse.json(
+          {
+            success: false,
+            error: "AMPIS live price already exists; reference benchmark was not applied",
+          },
+          { status: 409 }
+        )
+      );
+    }
+
+    return applyAdminSecurityHeaders(
+      NextResponse.json({ success: true, id: txResult.id, dateAd: today.dateAd })
+    );
   } catch (error: unknown) {
-    console.error("Failed to save admin benchmark:", error);
-    return NextResponse.json({ success: false, error: "Internal Server Error" }, { status: 500 });
+    console.error(
+      "Failed to save admin benchmark:",
+      error instanceof Error ? error.message : "Unknown error"
+    );
+    return applyAdminSecurityHeaders(
+      NextResponse.json({ success: false, error: "Internal Server Error" }, { status: 500 })
+    );
   }
 }
