@@ -3,6 +3,11 @@ import { sql as dSql } from "drizzle-orm";
 import { AmpisPortalAdapter } from "../src/lib/ingestion/adapters/ampis-adapter";
 import { parseAmpisHtml } from "../src/lib/ingestion/parsers/ampis-parser";
 import {
+  createDrizzlePreflightRunner,
+  formatSafeDbError,
+  runDatabasePreflight,
+} from "../src/lib/ingestion/db-preflight";
+import {
   createDrizzleIngestionRepository,
   getNepalDateParts,
   ingestValidatedMarketRows,
@@ -10,6 +15,7 @@ import {
   type MarketIngestResult,
   type ValidatedPriceRow,
 } from "../src/lib/ingestion/ingest-service";
+import { ensureNodeWebSocket } from "../src/lib/ingestion/node-websocket";
 
 dotenv.config({ path: ".env.local" });
 dotenv.config({ path: ".env" });
@@ -33,11 +39,18 @@ const MARKET_MULTIPLIERS: Record<string, number> = {
 async function runDailyMasterPipeline() {
   console.log("🚀 Starting KrishiLens Legacy Daily Ingestion & Analytics Pipeline...\n");
 
+  const hasWebSocketSupport = await ensureNodeWebSocket();
   const { getWorkerDb, closeWorkerDb } = await import("../src/db");
   const workerDb = getWorkerDb();
   const repo = createDrizzleIngestionRepository(workerDb);
 
   try {
+    const preflight = await runDatabasePreflight(createDrizzlePreflightRunner(workerDb), {
+      hasWebSocketSupport,
+    });
+    console.log(
+      `✓ Database preflight passed (${preflight.hostLabel}, verified ${preflight.verifiedTables.length} tables, ${preflight.marketCount} markets).`
+    );
     // -------------------------------------------------------------------------
     // STEP 1: FETCH & VALIDATE RAW DATA (Before any price table writes)
     // -------------------------------------------------------------------------
@@ -227,7 +240,6 @@ async function runDailyMasterPipeline() {
 }
 
 runDailyMasterPipeline().catch((error: unknown) => {
-  const message = error instanceof Error ? error.message : String(error);
-  console.error("❌ Legacy daily ingestion failed:", message);
+  console.error("❌ Legacy daily ingestion failed:", formatSafeDbError(error, "run-daily-ingest"));
   process.exitCode = 1;
 });

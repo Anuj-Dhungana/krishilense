@@ -1,9 +1,15 @@
 import * as dotenv from "dotenv";
 import {
+  createDrizzlePreflightRunner,
+  formatSafeDbError,
+  runDatabasePreflight,
+} from "../src/lib/ingestion/db-preflight";
+import {
   createDrizzleIngestionRepository,
   getNepalDateParts,
   runMultiMarketIngestion,
 } from "../src/lib/ingestion/ingest-service";
+import { ensureNodeWebSocket } from "../src/lib/ingestion/node-websocket";
 
 dotenv.config({ path: ".env.local" });
 dotenv.config({ path: ".env" });
@@ -96,12 +102,21 @@ async function fetchLiveMarketHtml(
 async function runAmpisIngestion() {
   console.log("🚀 Starting AMPIS live market ingestion...\n");
 
+  const hasWebSocketSupport = await ensureNodeWebSocket();
   const { getWorkerDb, closeWorkerDb } = await import("../src/db");
   const workerDb = getWorkerDb();
-  const repo = createDrizzleIngestionRepository(workerDb);
-  const dateParts = getNepalDateParts();
 
   try {
+    const preflight = await runDatabasePreflight(createDrizzlePreflightRunner(workerDb), {
+      hasWebSocketSupport,
+    });
+    console.log(
+      `✓ Database preflight passed (${preflight.hostLabel}, verified ${preflight.verifiedTables.length} tables, ${preflight.marketCount} markets).`
+    );
+
+    const repo = createDrizzleIngestionRepository(workerDb);
+    const dateParts = getNepalDateParts();
+
     const summary = await runMultiMarketIngestion({
       marketSlugs: Object.keys(AMPIS_MARKET_IDS),
       dateParts,
@@ -158,7 +173,6 @@ async function runAmpisIngestion() {
 }
 
 runAmpisIngestion().catch((error: unknown) => {
-  const message = error instanceof Error ? error.message : String(error);
-  console.error("❌ Fatal AMPIS ingestion error:", message);
+  console.error("❌ Fatal AMPIS ingestion error:", formatSafeDbError(error, "fetch-live-ampis"));
   process.exitCode = 1;
 });

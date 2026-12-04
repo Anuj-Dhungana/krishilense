@@ -5,6 +5,7 @@ import type { PgTransaction } from "drizzle-orm/pg-core";
 import * as schema from "../../db/schema";
 import { parseAmpisHtml, type ParsedCommodityRow } from "./parsers/ampis-parser";
 import { normalizeUnit } from "./sanitizer";
+import { formatSafeDbError } from "./db-preflight";
 
 export type PriceMeasureType =
   | "MIDPOINT"
@@ -674,7 +675,7 @@ export async function runMultiMarketIngestion(options: {
         failedMarkets.push(result);
       }
     } catch (error: unknown) {
-      const message = error instanceof Error ? error.message : String(error);
+      const message = formatSafeDbError(error, `ingest market ${marketSlug}`);
       if (repo.recordFailedBatch) {
         try {
           await repo.recordFailedBatch({
@@ -870,23 +871,36 @@ function wrapTx(tx: PgTransaction<any, any, any>): IngestionTx {
 export function createDrizzleIngestionRepository(dbClient: DrizzleDbLike): IngestionRepository {
   return {
     async loadCatalog() {
-      const [allMarkets, allCommodities] = await Promise.all([
-        dbClient
+      let allMarkets: CatalogMarket[];
+      try {
+        allMarkets = await dbClient
           .select({
             id: schema.markets.id,
             publicSlug: schema.markets.publicSlug,
             nameNe: schema.markets.nameNe,
           })
-          .from(schema.markets),
-        dbClient
+          .from(schema.markets);
+      } catch (error: unknown) {
+        throw new Error(formatSafeDbError(error, "loadCatalog: select markets"), {
+          cause: error,
+        });
+      }
+
+      let allCommodities: CatalogCommodity[];
+      try {
+        allCommodities = await dbClient
           .select({
             id: schema.ampisCommodities.id,
             code: schema.ampisCommodities.code,
             nameNe: schema.ampisCommodities.nameNe,
             canonicalUnit: schema.ampisCommodities.canonicalUnit,
           })
-          .from(schema.ampisCommodities),
-      ]);
+          .from(schema.ampisCommodities);
+      } catch (error: unknown) {
+        throw new Error(formatSafeDbError(error, "loadCatalog: select ampis_commodities"), {
+          cause: error,
+        });
+      }
 
       return {
         marketsBySlug: new Map<string, CatalogMarket>(
@@ -899,40 +913,52 @@ export function createDrizzleIngestionRepository(dbClient: DrizzleDbLike): Inges
     },
 
     async runInTransaction<T>(fn: (tx: IngestionTx) => Promise<T>): Promise<T> {
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      return await dbClient.transaction(async (tx: PgTransaction<any, any, any>) => {
-        return await fn(wrapTx(tx));
-      });
+      try {
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        return await dbClient.transaction(async (tx: PgTransaction<any, any, any>) => {
+          return await fn(wrapTx(tx));
+        });
+      } catch (error: unknown) {
+        throw new Error(formatSafeDbError(error, "runInTransaction: market ingestion"), {
+          cause: error,
+        });
+      }
     },
 
     async recordFailedBatch(input) {
-      const [batch] = await dbClient
-        .insert(schema.rawIngestionBatches)
-        .values({
-          sourceAdapter: input.sourceAdapter,
-          fetchedAt: input.fetchedAt,
-          payloadChecksumSha256: input.payloadChecksumSha256,
-          storageKey: input.storageKey,
-          rawPayload: input.rawPayload,
-          status: "FAILED",
-          recordsExtractedCount: input.recordsExtractedCount,
-          recordsAcceptedCount: 0,
-          recordsQuarantinedCount: input.recordsQuarantinedCount,
-          errorLog: input.errorLog,
-        })
-        .returning({ id: schema.rawIngestionBatches.id });
+      try {
+        const [batch] = await dbClient
+          .insert(schema.rawIngestionBatches)
+          .values({
+            sourceAdapter: input.sourceAdapter,
+            fetchedAt: input.fetchedAt,
+            payloadChecksumSha256: input.payloadChecksumSha256,
+            storageKey: input.storageKey,
+            rawPayload: input.rawPayload,
+            status: "FAILED",
+            recordsExtractedCount: input.recordsExtractedCount,
+            recordsAcceptedCount: 0,
+            recordsQuarantinedCount: input.recordsQuarantinedCount,
+            errorLog: input.errorLog,
+          })
+          .returning({ id: schema.rawIngestionBatches.id });
 
-      if (input.quarantined && input.quarantined.length > 0) {
-        await dbClient.insert(schema.quarantinedObservations).values(
-          input.quarantined.map((q) => ({
-            batchId: batch.id,
-            rawPayloadSnippet: q.rawPayloadSnippet,
-            rejectionReason: q.rejectionReason,
-          }))
-        );
+        if (input.quarantined && input.quarantined.length > 0) {
+          await dbClient.insert(schema.quarantinedObservations).values(
+            input.quarantined.map((q) => ({
+              batchId: batch.id,
+              rawPayloadSnippet: q.rawPayloadSnippet,
+              rejectionReason: q.rejectionReason,
+            }))
+          );
+        }
+
+        return batch;
+      } catch (error: unknown) {
+        throw new Error(formatSafeDbError(error, "recordFailedBatch: insert audit row"), {
+          cause: error,
+        });
       }
-
-      return batch;
     },
   };
 }
