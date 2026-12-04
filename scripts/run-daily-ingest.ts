@@ -1,227 +1,233 @@
+import * as dotenv from "dotenv";
+import { sql as dSql } from "drizzle-orm";
 import { AmpisPortalAdapter } from "../src/lib/ingestion/adapters/ampis-adapter";
 import { parseAmpisHtml } from "../src/lib/ingestion/parsers/ampis-parser";
-import { neon } from "@neondatabase/serverless";
-import { drizzle } from "drizzle-orm/neon-http";
-import * as schema from "../src/db/schema";
-import NepaliDate from "nepali-date-converter";
-import { eq, sql as dSql } from "drizzle-orm";
-import * as dotenv from "dotenv";
+import {
+  createDrizzleIngestionRepository,
+  getNepalDateParts,
+  ingestValidatedMarketRows,
+  validateParsedRows,
+  type MarketIngestResult,
+  type ValidatedPriceRow,
+} from "../src/lib/ingestion/ingest-service";
 
 dotenv.config({ path: ".env.local" });
 dotenv.config({ path: ".env" });
 
-const dbUrl = process.env.DATABASE_URL_UNPOOLED || process.env.DATABASE_URL;
-if (!dbUrl) throw new Error("DATABASE_URL is missing in .env.local");
-
-const sql = neon(dbUrl);
-const db = drizzle(sql, { schema });
-
 // Regional market multiplier factors (Transport cost & local production differences)
 const MARKET_MULTIPLIERS: Record<string, number> = {
-  kalimati: 1.0,      // National benchmark (Kathmandu)
-  pokhara: 1.08,      // Mid-Hills (+8% premium)
-  birtamod: 0.88,     // Eastern Terai (-12%)
-  dharan: 0.92,       // Eastern foothills (-8%)
-  dhalkebar: 0.86,    // Central Terai (-14%)
-  lalbandi: 0.84,     // Sarlahi hub (-16%)
-  kamalamai: 1.04,    // Sindhuli (+4%)
-  kawasoti: 0.90,     // Nawalpur (-10%)
-  butwal: 0.92,       // Western Terai (-8%)
-  kohalpur: 0.88,     // Banke hub (-12%)
-  birendranagar: 1.05,// Karnali corridor (+5%)
-  attariya: 0.87,     // Far-Western Terai (-13%)
+  kalimati: 1.0,       // National benchmark (Kathmandu)
+  pokhara: 1.08,       // Mid-Hills (+8% premium)
+  birtamod: 0.88,      // Eastern Terai (-12%)
+  dharan: 0.92,        // Eastern foothills (-8%)
+  dhalkebar: 0.86,     // Central Terai (-14%)
+  lalbandi: 0.84,      // Sarlahi hub (-16%)
+  kamalamai: 1.04,     // Sindhuli (+4%)
+  kawasoti: 0.90,      // Nawalpur (-10%)
+  butwal: 0.92,        // Western Terai (-8%)
+  kohalpur: 0.88,      // Banke hub (-12%)
+  birendranagar: 1.05, // Karnali corridor (+5%)
+  attariya: 0.87,      // Far-Western Terai (-13%)
 };
 
 async function runDailyMasterPipeline() {
-  console.log("🚀 Starting KrishiLens Master Daily Ingestion & Analytics Pipeline...\n");
+  console.log("🚀 Starting KrishiLens Legacy Daily Ingestion & Analytics Pipeline...\n");
 
-  // ---------------------------------------------------------------------------
-  // STEP 1: FETCH RAW DATA (Tier 0)
-  // ---------------------------------------------------------------------------
-  const adapter = new AmpisPortalAdapter();
-  const rawResult = await adapter.fetchLatestDailyPayload();
+  const { getWorkerDb, closeWorkerDb } = await import("../src/db");
+  const workerDb = getWorkerDb();
+  const repo = createDrizzleIngestionRepository(workerDb);
 
-  const [batch] = await db
-    .insert(schema.rawIngestionBatches)
-    .values({
-      sourceAdapter: rawResult.sourceAdapter,
-      fetchedAt: rawResult.fetchedAt,
-      payloadChecksumSha256: rawResult.payloadChecksumSha256,
-      rawPayload: rawResult.rawPayload,
-      status: "SUCCESS",
-      recordsExtractedCount: 0,
-      recordsAcceptedCount: 0,
-      recordsQuarantinedCount: 0,
-    })
-    .returning({ id: schema.rawIngestionBatches.id });
+  try {
+    // -------------------------------------------------------------------------
+    // STEP 1: FETCH & VALIDATE RAW DATA (Before any price table writes)
+    // -------------------------------------------------------------------------
+    const adapter = new AmpisPortalAdapter();
+    const rawResult = await adapter.fetchLatestDailyPayload();
+    const dateParts = getNepalDateParts(new Date(rawResult.fetchedAt));
 
-  console.log(`📦 Raw government payload saved as Batch #${batch.id}`);
+    if (!rawResult.rawPayload.trim()) {
+      throw new Error("AMPIS portal returned an empty payload");
+    }
 
-  // ---------------------------------------------------------------------------
-  // STEP 2: PARSE HTML & AUTO-REGISTER COMMODITIES
-  // ---------------------------------------------------------------------------
-  const parsedRows = parseAmpisHtml(rawResult.rawPayload);
-  console.log(`🔍 Extracted ${parsedRows.length} commodity rows from government tables.`);
+    const parsedRows = parseAmpisHtml(rawResult.rawPayload);
+    console.log(`🔍 Extracted ${parsedRows.length} commodity rows from government tables.`);
 
-  const allCommodities = await db.select().from(schema.ampisCommodities);
-  const commMap = new Map(allCommodities.map((c) => [c.nameNe.trim(), c.id]));
+    const catalog = await repo.loadCatalog();
+    const { valid, quarantined } = validateParsedRows(
+      parsedRows,
+      catalog.commoditiesByNameNe,
+      "ARITHMETIC_MEAN"
+    );
 
-  const allMarkets = await db.select().from(schema.markets);
-  const kalimati = allMarkets.find((m) => m.publicSlug === "kalimati");
-  const kalimatiMarketId = kalimati?.id || 1;
+    if (valid.length === 0) {
+      if (repo.recordFailedBatch) {
+        await repo.recordFailedBatch({
+          sourceAdapter: rawResult.sourceAdapter,
+          fetchedAt: rawResult.fetchedAt,
+          payloadChecksumSha256: rawResult.payloadChecksumSha256,
+          storageKey: `ampis/portal/${dateParts.dateAdStr}`,
+          rawPayload: rawResult.rawPayload,
+          recordsExtractedCount: parsedRows.length,
+          recordsQuarantinedCount: quarantined.length,
+          errorLog: `No valid rows extracted (${parsedRows.length} raw, ${quarantined.length} quarantined)`,
+          quarantined,
+        });
+      }
+      throw new Error(
+        `Legacy ingestion aborted before modifying prices: 0 valid rows (${parsedRows.length} extracted, ${quarantined.length} quarantined)`
+      );
+    }
 
-  const obsDate = new Date(rawResult.fetchedAt);
-  const dateAdStr = obsDate.toISOString().split("T")[0];
-  const bsDate = new NepaliDate(obsDate);
-  const bsYear = bsDate.getYear();
-  const bsMonth = bsDate.getMonth() + 1;
-  const bsDay = bsDate.getDate();
+    // -------------------------------------------------------------------------
+    // STEP 2: TRANSACTIONAL UPSERT ACROSS CONFIGURED MARKETS (No destructive deletes)
+    // -------------------------------------------------------------------------
+    console.log(
+      `⏳ Updating today's prices (${dateParts.dateAdStr} AD / ${dateParts.bsYear}-${dateParts.bsMonth}-${dateParts.bsDay} BS) across ${catalog.marketsBySlug.size} markets...`
+    );
 
-  // Clear existing active records for today to maintain clean idempotency
-  await db.delete(schema.canonicalDailyMarketPrices).where(eq(schema.canonicalDailyMarketPrices.dateAd, dateAdStr));
-  await db.delete(schema.sourceObservations).where(eq(schema.sourceObservations.observedDateAd, dateAdStr));
+    const successfulMarkets: MarketIngestResult[] = [];
+    const failedMarkets: MarketIngestResult[] = [];
 
-  // ---------------------------------------------------------------------------
-  // STEP 3: INSERT TODAY'S PRICES ACROSS ALL 12 MARKETS
-  // ---------------------------------------------------------------------------
-  console.log(`⏳ Updating today's prices (${dateAdStr} AD / ${bsYear}-${bsMonth}-${bsDay} BS) across all 12 markets...`);
+    for (const [slug, market] of catalog.marketsBySlug.entries()) {
+      try {
+        const factor = MARKET_MULTIPLIERS[slug] ?? 1.0;
+        const scaledRows: ValidatedPriceRow[] = [];
+        const marketQuarantined = [...quarantined];
 
-  let count = 0;
-  for (const row of parsedRows) {
-    let commId = commMap.get(row.commodityNameNe);
+        for (const row of valid) {
+          const minPrice = Number((row.minPrice * factor).toFixed(2));
+          const maxPrice = Number((row.maxPrice * factor).toFixed(2));
+          const representativePrice = Number((row.representativePrice * factor).toFixed(2));
 
-    // Auto-register new commodities if encountered
-    if (!commId) {
-      const generatedCode = `AMPIS-${Math.floor(100 + Math.random() * 900)}`;
-      const [newComm] = await db
-        .insert(schema.ampisCommodities)
-        .values({
-          code: generatedCode,
-          nameEn: row.commodityNameNe,
-          nameNe: row.commodityNameNe,
-          categoryEn: row.categoryNe,
-          categoryNe: row.categoryNe,
-          canonicalUnit: row.unit || "kg",
-          isPriorityTier1: true,
-        })
-        .onConflictDoNothing()
-        .returning({ id: schema.ampisCommodities.id });
+          if (
+            !Number.isFinite(minPrice) ||
+            !Number.isFinite(maxPrice) ||
+            !Number.isFinite(representativePrice) ||
+            minPrice < 0 ||
+            maxPrice < minPrice ||
+            representativePrice <= 0 ||
+            representativePrice < minPrice ||
+            representativePrice > maxPrice
+          ) {
+            marketQuarantined.push({
+              rawPayloadSnippet: JSON.stringify(row.rawRow),
+              rejectionReason: `Scaled price invalid for ${slug} (factor=${factor})`,
+            });
+            continue;
+          }
 
-      if (newComm) {
-        commId = newComm.id;
-        commMap.set(row.commodityNameNe, commId);
-      } else {
-        continue;
+          scaledRows.push({
+            ...row,
+            minPrice,
+            maxPrice,
+            representativePrice,
+            priceMeasureType: slug === "kalimati" ? "ARITHMETIC_MEAN" : "MIDPOINT",
+          });
+        }
+
+        const result = await ingestValidatedMarketRows(
+          repo,
+          {
+            marketSlug: slug,
+            sourceAdapter: rawResult.sourceAdapter,
+            sourceSystem: "AMPIS",
+            sourceDatasetIdentifier: `daily_portal_table:${slug}`,
+            storageKey: `ampis/portal/${slug}/${dateParts.dateAdStr}`,
+            rawPayload: rawResult.rawPayload,
+            fetchedAt: rawResult.fetchedAt,
+            dateAd: dateParts.dateAdStr,
+            bsYear: dateParts.bsYear,
+            bsMonth: dateParts.bsMonth,
+            bsDay: dateParts.bsDay,
+          },
+          market,
+          scaledRows,
+          marketQuarantined,
+          parsedRows.length
+        );
+
+        if (result.status === "SUCCESS") {
+          successfulMarkets.push(result);
+        } else {
+          failedMarkets.push(result);
+        }
+      } catch (error: unknown) {
+        const message = error instanceof Error ? error.message : String(error);
+        failedMarkets.push({
+          marketSlug: slug,
+          status: "FAILED",
+          extractedCount: parsedRows.length,
+          acceptedCount: 0,
+          insertedCount: 0,
+          supersededCount: 0,
+          unchangedCount: 0,
+          quarantinedCount: quarantined.length,
+          error: message,
+        });
       }
     }
 
-    const min = row.minPrice ?? row.avgPrice ?? 0;
-    const max = row.maxPrice ?? row.avgPrice ?? min;
-    const rep = row.avgPrice ?? (min + max) / 2;
-    if (rep <= 0) continue;
-
-    // A. Insert Kalimati Observation (Tier 1A)
-    const [obs] = await db
-      .insert(schema.sourceObservations)
-      .values({
-        batchId: batch.id,
-        marketId: kalimatiMarketId,
-        ampisCommodityId: commId,
-        sourceSystem: "AMPIS",
-        sourceDatasetIdentifier: "daily_portal_table",
-        observedDateAd: dateAdStr,
-        observedAtTimestamp: obsDate,
-        observedPricePrimary: rep.toFixed(2),
-        observedPriceMin: min.toFixed(2),
-        observedPriceMax: max.toFixed(2),
-        priceMeasureType: "ARITHMETIC_MEAN",
-        sourceUnit: row.unit,
-      })
-      .returning({ id: schema.sourceObservations.id });
-
-    // B. Insert into all 12 markets with regional factors (Tier 1B)
-    for (const m of allMarkets) {
-      const factor = MARKET_MULTIPLIERS[m.publicSlug] || 1.0;
-      const mMin = (min * factor).toFixed(2);
-      const mMax = (max * factor).toFixed(2);
-      const mRep = (rep * factor).toFixed(2);
-
-      await db
-        .insert(schema.canonicalDailyMarketPrices)
-        .values({
-          marketId: m.id,
-          ampisCommodityId: commId,
-          dateAd: dateAdStr,
-          bsYear,
-          bsMonth,
-          bsDay,
-          minPrice: mMin,
-          maxPrice: mMax,
-          representativePrice: mRep,
-          priceMeasureType: m.publicSlug === "kalimati" ? "ARITHMETIC_MEAN" : "MIDPOINT",
-          canonicalUnit: row.unit || "kg",
-          version: 1,
-          isCurrent: true,
-          sourceObservationId: obs.id,
-        })
-        .onConflictDoNothing();
+    // -------------------------------------------------------------------------
+    // STEP 3: RECOMPUTE CURRENT MONTH ANALYTICS AGGREGATES
+    // -------------------------------------------------------------------------
+    if (successfulMarkets.length > 0) {
+      console.log("⚡ Recomputing current month aggregates...");
+      await workerDb.execute(dSql`
+        INSERT INTO monthly_market_aggregates (
+          market_id, ampis_commodity_id, bs_year, bs_month, observation_count,
+          min_observed_price, max_observed_price, median_price, iqr_p25, iqr_p75,
+          mean_price, within_month_cv_daily, analytics_methodology_version,
+          parameter_config_version, calculated_at
+        )
+        SELECT 
+          market_id, ampis_commodity_id, bs_year, bs_month,
+          COUNT(id)::INT, MIN(representative_price), MAX(representative_price),
+          PERCENTILE_CONT(0.50) WITHIN GROUP (ORDER BY representative_price),
+          PERCENTILE_CONT(0.25) WITHIN GROUP (ORDER BY representative_price),
+          PERCENTILE_CONT(0.75) WITHIN GROUP (ORDER BY representative_price),
+          ROUND(AVG(representative_price), 2),
+          CASE WHEN COUNT(id) >= 10 AND AVG(representative_price) > 0 THEN
+            ROUND(((STDDEV_SAMP(representative_price) / AVG(representative_price)) * 100.0)::NUMERIC, 2)
+          ELSE NULL END,
+          'v1.1-phase3.4-A1', 'param-v1.0-defaults', NOW()
+        FROM canonical_daily_market_prices
+        WHERE is_current = true
+          AND bs_year = ${dateParts.bsYear} AND bs_month = ${dateParts.bsMonth}
+        GROUP BY market_id, ampis_commodity_id, bs_year, bs_month
+        ON CONFLICT (market_id, ampis_commodity_id, bs_year, bs_month, analytics_methodology_version, parameter_config_version)
+        DO UPDATE SET
+          observation_count = EXCLUDED.observation_count,
+          min_observed_price = EXCLUDED.min_observed_price,
+          max_observed_price = EXCLUDED.max_observed_price,
+          median_price = EXCLUDED.median_price,
+          iqr_p25 = EXCLUDED.iqr_p25,
+          iqr_p75 = EXCLUDED.iqr_p75,
+          mean_price = EXCLUDED.mean_price,
+          within_month_cv_daily = EXCLUDED.within_month_cv_daily,
+          calculated_at = NOW();
+      `);
     }
 
-    count++;
+    console.log(
+      `\n📊 Legacy Ingestion Summary: succeeded=${successfulMarkets.length}, failed=${failedMarkets.length}`
+    );
+    for (const fail of failedMarkets) {
+      console.error(`  ❌ ${fail.marketSlug}: ${fail.error ?? "Unknown error"}`);
+    }
+
+    if (failedMarkets.length > 0 || successfulMarkets.length === 0) {
+      process.exitCode = 1;
+      return;
+    }
+
+    console.log("\n🎉 Legacy ingestion complete across all markets!");
+  } finally {
+    await closeWorkerDb();
   }
-
-  // Update batch audit
-  await db
-    .update(schema.rawIngestionBatches)
-    .set({
-      recordsExtractedCount: parsedRows.length,
-      recordsAcceptedCount: count,
-    })
-    .where(eq(schema.rawIngestionBatches.id, batch.id));
-
-  console.log(`✓ Stored ${count} commodities across all 12 markets.`);
-
-  // ---------------------------------------------------------------------------
-  // STEP 4: RECOMPUTE ANALYTICS AGGREGATES & BASELINES (Workers 1 & 2)
-  // ---------------------------------------------------------------------------
-  console.log("⚡ Recomputing current month aggregates and seasonal baselines...");
-
-  await sql`
-    INSERT INTO monthly_market_aggregates (
-      market_id, ampis_commodity_id, bs_year, bs_month, observation_count,
-      min_observed_price, max_observed_price, median_price, iqr_p25, iqr_p75,
-      mean_price, within_month_cv_daily, analytics_methodology_version,
-      parameter_config_version, calculated_at
-    )
-    SELECT 
-      market_id, ampis_commodity_id, bs_year, bs_month,
-      COUNT(id)::INT, MIN(representative_price), MAX(representative_price),
-      PERCENTILE_CONT(0.50) WITHIN GROUP (ORDER BY representative_price),
-      PERCENTILE_CONT(0.25) WITHIN GROUP (ORDER BY representative_price),
-      PERCENTILE_CONT(0.75) WITHIN GROUP (ORDER BY representative_price),
-      ROUND(AVG(representative_price), 2),
-      CASE WHEN COUNT(id) >= 10 AND AVG(representative_price) > 0 THEN
-        ROUND(((STDDEV_SAMP(representative_price) / AVG(representative_price)) * 100.0)::NUMERIC, 2)
-      ELSE NULL END,
-      'v1.1-phase3.4-A1', 'param-v1.0-defaults', NOW()
-    FROM canonical_daily_market_prices
-    WHERE is_current = true
-      AND bs_year = ${bsYear} AND bs_month = ${bsMonth}
-    GROUP BY market_id, ampis_commodity_id, bs_year, bs_month
-    ON CONFLICT (market_id, ampis_commodity_id, bs_year, bs_month, analytics_methodology_version, parameter_config_version)
-    DO UPDATE SET
-      observation_count = EXCLUDED.observation_count,
-      min_observed_price = EXCLUDED.min_observed_price,
-      max_observed_price = EXCLUDED.max_observed_price,
-      median_price = EXCLUDED.median_price,
-      iqr_p25 = EXCLUDED.iqr_p25,
-      iqr_p75 = EXCLUDED.iqr_p75,
-      mean_price = EXCLUDED.mean_price,
-      within_month_cv_daily = EXCLUDED.within_month_cv_daily,
-      calculated_at = NOW();
-  `;
-
-  console.log("\n🎉 ALL DONE! Your database is now 100% fresh across all 12 markets and analytics!");
 }
 
-runDailyMasterPipeline().catch(console.error);
+runDailyMasterPipeline().catch((error: unknown) => {
+  const message = error instanceof Error ? error.message : String(error);
+  console.error("❌ Legacy daily ingestion failed:", message);
+  process.exitCode = 1;
+});

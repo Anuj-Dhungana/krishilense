@@ -15,7 +15,7 @@ import {
   Wheat,
 } from "lucide-react";
 import { useLanguage } from "../../lib/i18n";
-import { getCropIconUrl, getCommodityThumbnail } from "../../lib/crop-icons";
+import { getCommodityThumbnail } from "../../lib/crop-icons";
 import MarketPriceBlobLoader from "../../components/market-price-blob-loader";
 
 interface RecommendedCrop {
@@ -45,6 +45,8 @@ interface InsufficientDataCrop {
 }
 
 interface PlanResults {
+  success?: boolean;
+  error?: string;
   context: {
     district: string;
     plantingMonth: number;
@@ -69,6 +71,7 @@ export default function PlanPage() {
   const [irrigation, setIrrigation] = useState("IRRIGATED");
   const [month, setMonth] = useState("6"); // Default Ashwin
   const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
   const [results, setResults] = useState<PlanResults | null>(null);
 
   // Build month list from translations
@@ -83,6 +86,7 @@ export default function PlanPage() {
 
   async function handleAnalyze() {
     setLoading(true);
+    setError("");
     try {
       const res = await fetch("/api/recommendations", {
         method: "POST",
@@ -94,9 +98,18 @@ export default function PlanPage() {
         }),
       });
       const data: PlanResults = await res.json();
+      if (!res.ok || data.success === false || !Array.isArray(data.cohort_a)) {
+        throw new Error(data.error || "Failed to load recommendations");
+      }
       setResults(data);
     } catch (err: unknown) {
       console.error(err);
+      setResults(null);
+      setError(
+        lang === "ne"
+          ? "बाली सिफारिस विश्लेषण लोड गर्न सकिएन। कृपया फेरि प्रयास गर्नुहोस्।"
+          : "Could not load crop recommendations. Please try again."
+      );
     } finally {
       setLoading(false);
     }
@@ -308,6 +321,12 @@ export default function PlanPage() {
       </section>
 
       <section className="mx-auto max-w-7xl space-y-6 px-4 pb-12 pt-12 sm:px-6 lg:px-8">
+
+      {error && (
+        <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm font-medium text-rose-800">
+          {error}
+        </div>
+      )}
 
       {/* Results Section */}
       {loading ? (

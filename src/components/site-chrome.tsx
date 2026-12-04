@@ -14,9 +14,8 @@ export default function SiteChrome() {
 export function SiteFooter() {
   const pathname = usePathname();
   const isAdminRoute = pathname === "/admin" || pathname.startsWith("/admin/");
-  const isHomeRoute = pathname === "/";
 
-  if (isAdminRoute || isHomeRoute) {
+  if (isAdminRoute) {
     return null;
   }
 

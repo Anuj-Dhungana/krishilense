@@ -1,20 +1,12 @@
-import { parseAmpisHtml } from "../src/lib/ingestion/parsers/ampis-parser";
-import { neon } from "@neondatabase/serverless";
-import { drizzle } from "drizzle-orm/neon-http";
-import * as schema from "../src/db/schema";
-import NepaliDate from "nepali-date-converter";
 import * as dotenv from "dotenv";
-import { eq } from "drizzle-orm";
-import { COMMODITY_EN_MAP } from "../src/lib/ingestion/commodity-translations";
+import {
+  createDrizzleIngestionRepository,
+  getNepalDateParts,
+  runMultiMarketIngestion,
+} from "../src/lib/ingestion/ingest-service";
 
 dotenv.config({ path: ".env.local" });
 dotenv.config({ path: ".env" });
-
-const dbUrl = process.env.DATABASE_URL_UNPOOLED || process.env.DATABASE_URL;
-if (!dbUrl) throw new Error("DATABASE_URL is missing in .env.local");
-
-const sql = neon(dbUrl);
-const db = drizzle(sql, { schema });
 
 const AMPIS_MARKET_IDS: Record<string, string> = {
   kalimati: "23",
@@ -55,7 +47,12 @@ const AMPIS_YEAR_IDS: Record<number, number> = {
   2083: 1614822,
 };
 
-async function fetchLiveMarketHtml(ampisId: string, bsYear: number, bsMonth: number, bsDay: number) {
+async function fetchLiveMarketHtml(
+  ampisId: string,
+  bsYear: number,
+  bsMonth: number,
+  bsDay: number
+): Promise<{ html: string; sourceDatasetIdentifier: string }> {
   const yearId = AMPIS_YEAR_IDS[bsYear];
   const monthId = AMPIS_MONTH_IDS[bsMonth];
   if (!yearId || !monthId) {
@@ -71,122 +68,97 @@ async function fetchLiveMarketHtml(ampisId: string, bsYear: number, bsMonth: num
     field_market_rate_commodity_target_id_entityreference_filter: "All",
   });
   const targetUrl = `https://ampis.gov.np/market-price-comparison?${params.toString()}`;
-  
+
   const response = await fetch(targetUrl, {
     method: "GET",
     headers: {
       "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
-      "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+      Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
     },
     signal: AbortSignal.timeout(25000),
   });
 
-  if (!response.ok) return "";
-  return await response.text();
+  if (!response.ok) {
+    throw new Error(`AMPIS returned HTTP ${response.status} (${response.statusText}) for market ID ${ampisId}`);
+  }
+
+  const html = await response.text();
+  if (!html.trim()) {
+    throw new Error(`AMPIS returned an empty HTML response for market ID ${ampisId}`);
+  }
+
+  return {
+    html,
+    sourceDatasetIdentifier: `market-price-comparison:${ampisId}:${bsYear}-${bsMonth}-${bsDay}`,
+  };
 }
 
 async function runAmpisIngestion() {
-  console.log("🚀 Starting AMPIS market ingestion...\n");
+  console.log("🚀 Starting AMPIS live market ingestion...\n");
 
-  const allCommodities = await db.select().from(schema.ampisCommodities);
-  const commMap = new Map(allCommodities.map((c) => [c.nameNe.trim(), c.id]));
-  const allMarkets = await db.select().from(schema.markets);
-  const marketSlugMap = new Map(allMarkets.map((m) => [m.publicSlug, m.id]));
+  const { getWorkerDb, closeWorkerDb } = await import("../src/db");
+  const workerDb = getWorkerDb();
+  const repo = createDrizzleIngestionRepository(workerDb);
+  const dateParts = getNepalDateParts();
 
-  const firstObs = await db.select().from(schema.sourceObservations).limit(1);
-  const obsId = firstObs[0]?.id || 1;
-
-  const today = new Date();
-  const dateAdStr = today.toISOString().split("T")[0];
-  const bsDate = new NepaliDate(today);
-  const bsYear = bsDate.getYear();
-  const bsMonth = bsDate.getMonth() + 1;
-  const bsDay = bsDate.getDate();
-
-  // ---------------------------------------------------------------------------
-  // 1. INGEST LIVE VEGETABLES & FRUITS FROM AMPIS FOR ALL 12 MARKETS
-  // ---------------------------------------------------------------------------
-  for (const [slug, ampisId] of Object.entries(AMPIS_MARKET_IDS)) {
-    const marketId = marketSlugMap.get(slug);
-    if (!marketId) continue;
-
-    try {
-      console.log(`🌐 Fetching live rates from AMPIS for ${slug.toUpperCase()} (ID: ${ampisId})...`);
-      const html = await fetchLiveMarketHtml(ampisId, bsYear, bsMonth, bsDay);
-      if (!html) continue;
-
-      const parsedRows = parseAmpisHtml(html);
-      console.log(`  ✓ Extracted ${parsedRows.length} live commodities from AMPIS for ${slug}`);
-
-      for (const row of parsedRows) {
-        const trimmedName = row.commodityNameNe.trim();
-        let commId = commMap.get(trimmedName);
-
-        // Auto-register new commodities if encountered
-        if (!commId) {
-          const generatedCode = `AMPIS-${Math.floor(100 + Math.random() * 900)}`;
-          const englishName = COMMODITY_EN_MAP[trimmedName] || trimmedName;
-          const [newComm] = await db
-            .insert(schema.ampisCommodities)
-            .values({
-              code: generatedCode,
-              nameEn: englishName,
-              nameNe: trimmedName,
-              categoryEn: row.categoryNe,
-              categoryNe: row.categoryNe,
-              canonicalUnit: row.unit || "kg",
-              isPriorityTier1: true,
-            })
-            .onConflictDoNothing()
-            .returning({ id: schema.ampisCommodities.id });
-
-          if (newComm) {
-            commId = newComm.id;
-            commMap.set(trimmedName, commId);
-          } else {
-            // If already exists under another code
-            const existing = await db.select().from(schema.ampisCommodities).where(eq(schema.ampisCommodities.nameNe, trimmedName)).limit(1);
-            if (existing[0]) {
-              commId = existing[0].id;
-              commMap.set(trimmedName, commId);
-            } else {
-              continue;
-            }
-          }
+  try {
+    const summary = await runMultiMarketIngestion({
+      marketSlugs: Object.keys(AMPIS_MARKET_IDS),
+      dateParts,
+      repo,
+      sourceAdapter: "AMPIS_PORTAL",
+      sourceSystem: "AMPIS",
+      fetchMarketPayload: async (slug) => {
+        const ampisId = AMPIS_MARKET_IDS[slug];
+        if (!ampisId) {
+          throw new Error(`Missing AMPIS market ID mapping for ${slug}`);
         }
+        console.log(
+          `🌐 Fetching live rates from AMPIS for ${slug.toUpperCase()} (ID: ${ampisId}, BS ${dateParts.bsYear}-${dateParts.bsMonth}-${dateParts.bsDay})...`
+        );
+        const { html, sourceDatasetIdentifier } = await fetchLiveMarketHtml(
+          ampisId,
+          dateParts.bsYear,
+          dateParts.bsMonth,
+          dateParts.bsDay
+        );
+        return {
+          rawPayload: html,
+          sourceDatasetIdentifier,
+          storageKey: `ampis/${slug}/${dateParts.dateAdStr}`,
+        };
+      },
+    });
 
-        const min = row.minPrice ?? row.avgPrice ?? 0;
-        const max = row.maxPrice ?? row.avgPrice ?? min;
-        const rep = row.avgPrice ?? (min + max) / 2;
-        if (rep <= 0) continue;
+    console.log("\n📊 AMPIS Ingestion Summary:");
+    console.log(`  Status: ${summary.status}`);
+    console.log(`  Succeeded: ${summary.successfulMarkets.length}/${summary.totalMarkets}`);
+    console.log(`  Failed: ${summary.failedMarkets.length}/${summary.totalMarkets}`);
 
-        // Store AMPIS values without regional estimates or other transformations.
-        await sql`
-          INSERT INTO canonical_daily_market_prices (
-            market_id, ampis_commodity_id, date_ad, bs_year, bs_month, bs_day,
-            min_price, max_price, representative_price, price_measure_type,
-            canonical_unit, source_system, version, is_current, source_observation_id
-          ) VALUES (
-            ${marketId}, ${commId}, ${dateAdStr}, ${bsYear}, ${bsMonth}, ${bsDay},
-            ${min.toFixed(2)}, ${max.toFixed(2)}, ${rep.toFixed(2)},
-            ${"ARITHMETIC_MEAN"},
-            ${row.unit || "kg"}, ${"AMPIS"}, 1, true, ${obsId}
-          )
-          ON CONFLICT (market_id, ampis_commodity_id, date_ad) WHERE is_current = true
-          DO UPDATE SET
-            min_price = EXCLUDED.min_price,
-            max_price = EXCLUDED.max_price,
-            representative_price = EXCLUDED.representative_price,
-            source_system = EXCLUDED.source_system;
-        `;
-
-      }
-    } catch {
-      console.log(`  ℹ Could not fetch live feed for ${slug}.`);
+    for (const ok of summary.successfulMarkets) {
+      console.log(
+        `  ✓ ${ok.marketSlug}: batch #${ok.batchId}, extracted=${ok.extractedCount}, inserted=${ok.insertedCount}, superseded=${ok.supersededCount}, unchanged=${ok.unchangedCount}, quarantined=${ok.quarantinedCount}`
+      );
     }
-  }
 
-  console.log("\n🎉 AMPIS ingestion complete. Stored source values without estimates.");
+    for (const fail of summary.failedMarkets) {
+      console.error(`  ❌ ${fail.marketSlug}: ${fail.error ?? "Unknown error"}`);
+    }
+
+    if (summary.exitCode !== 0) {
+      process.exitCode = summary.exitCode;
+      console.error(`\n❌ AMPIS ingestion finished with ${summary.status}.`);
+      return;
+    }
+
+    console.log("\n🎉 AMPIS ingestion complete. All markets succeeded with verified source provenance.");
+  } finally {
+    await closeWorkerDb();
+  }
 }
 
-runAmpisIngestion().catch(console.error);
+runAmpisIngestion().catch((error: unknown) => {
+  const message = error instanceof Error ? error.message : String(error);
+  console.error("❌ Fatal AMPIS ingestion error:", message);
+  process.exitCode = 1;
+});

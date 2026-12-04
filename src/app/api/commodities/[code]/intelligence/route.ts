@@ -45,13 +45,14 @@ export async function GET(
     const marketId = market[0].id;
     const commId = commodity[0].id;
 
-    // 3. Get latest price
+    // 3. Get latest active price
     const latestPrice = await db
       .select()
       .from(canonicalDailyMarketPrices)
       .where(and(
         eq(canonicalDailyMarketPrices.marketId, marketId),
-        eq(canonicalDailyMarketPrices.ampisCommodityId, commId)
+        eq(canonicalDailyMarketPrices.ampisCommodityId, commId),
+        eq(canonicalDailyMarketPrices.isCurrent, true)
       ))
       .orderBy(desc(canonicalDailyMarketPrices.dateAd))
       .limit(1);

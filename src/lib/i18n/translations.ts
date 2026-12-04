@@ -66,14 +66,26 @@ export const translations = {
   // ============================================================================
   // FOOTER
   // ============================================================================
+  footer_explore: { ne: "पृष्ठहरू", en: "Explore" },
+  footer_sources_title: { ne: "तथ्याङ्क स्रोत", en: "Data sources" },
+  footer_source_ampis: {
+    ne: "कृषि बजार मूल्य सूचना प्रणाली (AMPIS)",
+    en: "Agriculture Market Price Information System (AMPIS)",
+  },
+  footer_source_kalimati: { ne: "कालिमाटी बोर्ड", en: "Kalimati Board" },
+  footer_source_aitc: {
+    ne: "कृषि सूचना तथा प्रशिक्षण केन्द्र (AITC)",
+    en: "Agriculture Information and Training Centre (AITC)",
+  },
   footer_source: {
-    ne: "स्रोत: कृषि बजार मूल्य सूचना प्रणाली (AMPIS), कालिमाटी बोर्ड र कृषि सूचना तथा प्रशिक्षण केन्द्र (AITC)",
-    en: "Source: Agriculture Market Price Information System (AMPIS), Kalimati Board & Agriculture Information and Training Centre (AITC)",
+    ne: "मूल्य र बाली पात्रो सरकारी स्रोतबाट लिइएको हो। बजार बीचको फरकमा ढुवानी खर्च जोडिएको छैन।",
+    en: "Prices and crop calendars come from government sources. Market gaps do not include transport costs.",
   },
   footer_version: {
-    ne: "कार्यविधि संस्करण: v1.1-phase3.4-A1 • KrishiLens Nepal Research",
-    en: "Methodology Version: v1.1-phase3.4-A1 • KrishiLens Nepal Research",
+    ne: "कार्यविधि संस्करण v1.1-phase3.4-A1",
+    en: "Methodology version v1.1-phase3.4-A1",
   },
+  footer_rights: { ne: "© २०२६ KrishiLens Nepal", en: "© 2026 KrishiLens Nepal" },
 
   // ============================================================================
   // HOMEPAGE

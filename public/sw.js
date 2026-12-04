@@ -1,5 +1,5 @@
 // KrishiLens Nepal — Progressive Web App Service Worker
-const CACHE_NAME = 'krishilens-v2';
+const CACHE_NAME = 'krishilens-v3';
 
 const STATIC_ASSETS = [
   '/manifest.webmanifest',
@@ -49,12 +49,18 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
+  // Never cache authenticated admin API responses
+  if (url.pathname.startsWith('/api/admin/')) {
+    return;
+  }
+
   // 1. Static Next.js chunks, fonts, images -> Cache-first with network fallback
   if (
     url.pathname.startsWith('/_next/static/') ||
     url.pathname.startsWith('/icons/') ||
     url.pathname.endsWith('.png') ||
     url.pathname.endsWith('.jpg') ||
+    url.pathname.endsWith('.webp') ||
     url.pathname.endsWith('.svg') ||
     url.pathname.endsWith('.ico')
   ) {

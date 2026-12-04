@@ -1,6 +1,6 @@
 "use client";
 
-import React, { createContext, useContext, useState, useEffect, useCallback } from "react";
+import React, { createContext, useContext, useEffect, useCallback, useSyncExternalStore } from "react";
 import { type Language, translations, type TranslationKey } from "./translations";
 import {
   toNepaliNumerals,
@@ -11,7 +11,30 @@ import {
 } from "./numerals";
 
 const STORAGE_KEY = "krishilens-lang";
+const LANG_EVENT = "krishilens-lang-change";
 const DEFAULT_LANG: Language = "en";
+
+function subscribeLang(callback: () => void): () => void {
+  window.addEventListener("storage", callback);
+  window.addEventListener(LANG_EVENT, callback);
+  return () => {
+    window.removeEventListener("storage", callback);
+    window.removeEventListener(LANG_EVENT, callback);
+  };
+}
+
+function getClientLang(): Language {
+  try {
+    const saved = localStorage.getItem(STORAGE_KEY);
+    return saved === "ne" || saved === "en" ? saved : DEFAULT_LANG;
+  } catch {
+    return DEFAULT_LANG;
+  }
+}
+
+function getServerLang(): Language {
+  return DEFAULT_LANG;
+}
 
 interface LanguageContextValue {
   lang: Language;
@@ -28,39 +51,34 @@ interface LanguageContextValue {
 const LanguageContext = createContext<LanguageContextValue | null>(null);
 
 export function LanguageProvider({ children }: { children: React.ReactNode }) {
-  const [lang, setLangState] = useState<Language>(DEFAULT_LANG);
-  const [mounted, setMounted] = useState(false);
+  const activeLang = useSyncExternalStore(subscribeLang, getClientLang, getServerLang);
 
-  // Read saved preference on mount
   useEffect(() => {
-    const saved = localStorage.getItem(STORAGE_KEY) as Language | null;
-    if (saved === "ne" || saved === "en") {
-      setLangState(saved);
-    }
-    setMounted(true);
-  }, []);
+    document.documentElement.lang = activeLang;
+  }, [activeLang]);
 
   const setLang = useCallback((newLang: Language) => {
-    setLangState(newLang);
-    localStorage.setItem(STORAGE_KEY, newLang);
-    // Update html lang attribute for accessibility
+    try {
+      localStorage.setItem(STORAGE_KEY, newLang);
+    } catch {
+      // Ignore storage errors in restricted environments
+    }
     document.documentElement.lang = newLang;
+    window.dispatchEvent(new Event(LANG_EVENT));
   }, []);
 
   const toggleLang = useCallback(() => {
-    setLang(lang === "ne" ? "en" : "ne");
-  }, [lang, setLang]);
+    setLang(activeLang === "ne" ? "en" : "ne");
+  }, [activeLang, setLang]);
 
   const t = useCallback(
     (key: TranslationKey): string => {
       const entry = translations[key];
       if (!entry) return key;
-      return entry[lang] || entry.en || key;
+      return entry[activeLang] || entry.en || key;
     },
-    [lang]
+    [activeLang]
   );
-
-  const activeLang = mounted ? lang : DEFAULT_LANG;
 
   const formatPrice = useCallback(
     (value: number | string | null | undefined, digits = 2) =>

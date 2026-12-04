@@ -5,7 +5,7 @@ import Image from "next/image";
 import { CalendarDays, Filter, Leaf, MapPin, Search, Store, Tag, TrendingUp } from "lucide-react";
 import { useRef, useState } from "react";
 import { useLanguage, CATEGORY_NE_TO_KEY, type TranslationKey } from "../lib/i18n";
-import { getCropIconUrl, getCommodityThumbnail } from "../lib/crop-icons";
+import { getCommodityThumbnail } from "../lib/crop-icons";
 import MarketPriceBlobLoader from "../components/market-price-blob-loader";
 
 type PriceRow = {

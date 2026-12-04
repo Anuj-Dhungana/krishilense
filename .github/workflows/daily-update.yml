@@ -31,7 +31,14 @@ jobs:
         run: npm ci
 
       - name: Fetch Live Government Prices & Update Neon
+        shell: bash
         env:
           DATABASE_URL_UNPOOLED: ${{ secrets.DATABASE_URL_UNPOOLED }}
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
-        run: npx tsx scripts/fetch-live-ampis.ts
+        run: |
+          set -euo pipefail
+          if [ -z "${DATABASE_URL_UNPOOLED:-}" ] && [ -z "${DATABASE_URL:-}" ]; then
+            echo "Database connection secret is not configured." >&2
+            exit 1
+          fi
+          npx tsx scripts/fetch-live-ampis.ts

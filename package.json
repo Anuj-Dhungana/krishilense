@@ -7,6 +7,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
+    "test": "npx tsx --test tests/*.test.ts",
     "ingest:daily": "npx tsx scripts/run-daily-ingest.ts",
     "ingest:live": "npx tsx scripts/fetch-live-ampis.ts"
   },

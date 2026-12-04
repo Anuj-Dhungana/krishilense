@@ -2,7 +2,6 @@ import { neon } from "@neondatabase/serverless";
 import { drizzle } from "drizzle-orm/neon-http";
 import * as dotenv from "dotenv";
 import * as schema from "../src/db/schema";
-import { eq } from "drizzle-orm";
 
 dotenv.config({ path: ".env.local" });
 dotenv.config({ path: ".env" });
@@ -15,9 +14,6 @@ const db = drizzle(sql, { schema });
 
 async function seedCalendars() {
   console.log("🌾 Seeding Comprehensive Official AITC Crop Calendars Across All 12 Months...\n");
-
-  const crops = await db.select().from(schema.canonicalCrops);
-  const cropMap = new Map(crops.map((c) => [c.slug, c.id]));
 
   const comms = await db.select().from(schema.ampisCommodities);
   const commMap = new Map(comms.map((c) => [c.code, c.id]));

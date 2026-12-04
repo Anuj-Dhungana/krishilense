@@ -2,7 +2,6 @@ import { neon } from "@neondatabase/serverless";
 import { drizzle } from "drizzle-orm/neon-http";
 import * as dotenv from "dotenv";
 import * as schema from "../src/db/schema";
-import { eq } from "drizzle-orm";
 
 dotenv.config({ path: ".env.local" });
 dotenv.config({ path: ".env" });

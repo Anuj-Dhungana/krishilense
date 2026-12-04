@@ -25,7 +25,7 @@ export default function DailyTrendChart({
   data: DailyPricePoint[];
   unit: string;
 }) {
-  const { t, lang, formatPrice, formatNum } = useLanguage();
+  const { t, formatPrice, formatNum } = useLanguage();
 
   if (!data || data.length === 0) {
     return (

@@ -44,6 +44,7 @@ export default function AdminPage() {
   const [editingUrls, setEditingUrls] = useState<Record<string, string>>({});
   const [savingCode, setSavingCode] = useState<string | null>(null);
   const [saveSuccess, setSaveSuccess] = useState<string | null>(null);
+  const [imageError, setImageError] = useState<string>("");
   const [loading, setLoading] = useState(true);
   const [markets, setMarkets] = useState<AdminMarket[]>([]);
   const [adminPrices, setAdminPrices] = useState<AdminPrice[]>([]);
@@ -63,6 +64,10 @@ export default function AdminPage() {
       setLoading(true);
       try {
         const res = await fetch("/api/admin/commodities");
+        if (res.status === 401) {
+          router.replace("/admin/login");
+          return;
+        }
         const json = await res.json();
         if (json.success && json.data) {
           setCommodities(json.data);
@@ -79,12 +84,16 @@ export default function AdminPage() {
       }
     }
     fetchList();
-  }, []);
+  }, [router]);
 
   useEffect(() => {
     async function fetchPrices() {
       try {
         const res = await fetch("/api/admin/prices");
+        if (res.status === 401) {
+          router.replace("/admin/login");
+          return;
+        }
         const json = await res.json();
         if (json.success && json.data) {
           setMarkets(json.data.markets);
@@ -100,7 +109,7 @@ export default function AdminPage() {
       }
     }
     fetchPrices();
-  }, []);
+  }, [router]);
 
   function updatePriceSelection(field: "marketSlug" | "commodityCode", value: string) {
     const nextForm = { ...priceForm, [field]: value };
@@ -190,6 +199,7 @@ export default function AdminPage() {
   // Save changes to Neon PostgreSQL
   async function handleSave(code: string) {
     setSavingCode(code);
+    setImageError("");
     const newUrl = editingUrls[code] || "";
 
     try {
@@ -198,16 +208,23 @@ export default function AdminPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ code, imageUrl: newUrl }),
       });
-      const json = await res.json();
-      if (json.success) {
-        setCommodities((prev) =>
-          prev.map((c) => (c.code === code ? { ...c, imageUrl: newUrl || null } : c))
-        );
-        setSaveSuccess(code);
-        setTimeout(() => setSaveSuccess(null), 3000);
+      if (res.status === 401) {
+        router.replace("/admin/login");
+        return;
       }
+      const json = await res.json();
+      if (!res.ok || !json.success) {
+        setImageError(json.error || "Failed to save commodity image URL.");
+        return;
+      }
+      setCommodities((prev) =>
+        prev.map((c) => (c.code === code ? { ...c, imageUrl: newUrl || null } : c))
+      );
+      setSaveSuccess(code);
+      setTimeout(() => setSaveSuccess(null), 3000);
     } catch (err: unknown) {
       console.error("Save error:", err);
+      setImageError("Could not save commodity image URL.");
     } finally {
       setSavingCode(null);
     }
@@ -370,6 +387,11 @@ export default function AdminPage() {
               ))}
             </select>
           </div>
+          {imageError && (
+            <p role="alert" className="rounded-lg bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700">
+              {imageError}
+            </p>
+          )}
         </div>
 
         {/* Commodities Table */}

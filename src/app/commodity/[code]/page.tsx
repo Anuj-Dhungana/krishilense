@@ -69,7 +69,8 @@ export default async function CommodityPage({
       .from(schema.canonicalDailyMarketPrices)
       .where(and(
         eq(schema.canonicalDailyMarketPrices.marketId, currentMarket.id),
-        eq(schema.canonicalDailyMarketPrices.ampisCommodityId, currentComm.id)
+        eq(schema.canonicalDailyMarketPrices.ampisCommodityId, currentComm.id),
+        eq(schema.canonicalDailyMarketPrices.isCurrent, true)
       ))
       .orderBy(desc(schema.canonicalDailyMarketPrices.dateAd))
       .limit(1),

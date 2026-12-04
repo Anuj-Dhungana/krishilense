@@ -39,7 +39,7 @@ async function seedAllDailyHistory() {
   const MS_PER_DAY = 86_400_000;
   const today = new Date();
 
-  let rowsBuffer: any[] = [];
+  let rowsBuffer: Array<typeof schema.canonicalDailyMarketPrices.$inferInsert> = [];
   let totalInserted = 0;
 
   // 3. Loop over EVERY commodity

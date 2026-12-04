@@ -27,6 +27,7 @@ interface MarketPrice {
 
 interface CompareResponse {
   success: boolean;
+  error?: string;
   commodity?: {
     code: string;
     nameNe: string;
@@ -48,6 +49,7 @@ function CompareContent() {
   const [baseMarket, setBaseMarket] = useState("kalimati");
   const [data, setData] = useState<CompareResponse | null>(null);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
 
   // 1. Fetch ALL registered commodities dynamically from Neon
   useEffect(() => {
@@ -70,18 +72,29 @@ function CompareContent() {
   useEffect(() => {
     async function loadData() {
       setLoading(true);
+      setError("");
       try {
-        const res = await fetch(`/api/prices/compare?commodity=${commodity}&base=${baseMarket}`);
+        const params = new URLSearchParams({ commodity, base: baseMarket });
+        const res = await fetch(`/api/prices/compare?${params.toString()}`);
         const json: CompareResponse = await res.json();
+        if (!res.ok || !json.success) {
+          throw new Error(json.error || "Failed to load market comparison");
+        }
         setData(json);
       } catch (err: unknown) {
         console.error(err);
+        setData(null);
+        setError(
+          lang === "ne"
+            ? "बजार तुलना तथ्याङ्क लोड गर्न सकिएन। कृपया फेरि प्रयास गर्नुहोस्।"
+            : "Could not load market comparison data. Please try again."
+        );
       } finally {
         setLoading(false);
       }
     }
     loadData();
-  }, [commodity, baseMarket]);
+  }, [commodity, baseMarket, lang]);
 
   // Extract unique category names for grouped optgroups
   const categories = Array.from(new Set(commoditiesList.map((c) => c.categoryNe)));
@@ -169,6 +182,12 @@ function CompareContent() {
             </select>
           </div>
         </div>
+
+        {error && (
+          <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm font-medium text-rose-800">
+            {error}
+          </div>
+        )}
 
         {/* Comparison Table */}
         <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">

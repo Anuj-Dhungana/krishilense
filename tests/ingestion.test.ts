@@ -1,0 +1,720 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { parseAmpisHtml } from "../src/lib/ingestion/parsers/ampis-parser";
+import { parseNepaleseNumber, normalizeUnit } from "../src/lib/ingestion/sanitizer";
+import {
+  ingestMarketHtml,
+  runMultiMarketIngestion,
+  type ActivePriceRecord,
+  type CatalogCommodity,
+  type CatalogMarket,
+  type IngestionRepository,
+  type IngestionTx,
+  type QuarantinedRowInput,
+} from "../src/lib/ingestion/ingest-service";
+
+interface InMemoryDbState {
+  nextBatchId: number;
+  nextObsId: number;
+  nextPriceId: number;
+  batches: Array<{
+    id: number;
+    sourceAdapter: string;
+    status: string;
+    recordsExtractedCount: number;
+    recordsAcceptedCount: number;
+    recordsQuarantinedCount: number;
+    errorLog: string | null;
+  }>;
+  quarantined: Array<{ batchId: number } & QuarantinedRowInput>;
+  observations: Array<{
+    id: number;
+    batchId: number;
+    marketId: number;
+    ampisCommodityId: number;
+    observedDateAd: string;
+    observedPricePrimary: string;
+    sourceSystem: string;
+  }>;
+  prices: Array<
+    ActivePriceRecord & {
+      bsYear: number;
+      bsMonth: number;
+      bsDay: number;
+      supersededById: number | null;
+      supersededAt: Date | null;
+      supersededReason: string | null;
+    }
+  >;
+}
+
+function createFakeRepo(options?: {
+  markets?: CatalogMarket[];
+  commodities?: CatalogCommodity[];
+  seedPrices?: InMemoryDbState["prices"];
+  seedObservations?: InMemoryDbState["observations"];
+  forceInvalidObservationId?: boolean;
+  failOnCanonicalInsertCall?: number;
+}): { repo: IngestionRepository; state: InMemoryDbState } {
+  const markets = options?.markets ?? [
+    { id: 1, publicSlug: "kalimati", nameNe: "कालिमाटी" },
+    { id: 2, publicSlug: "pokhara", nameNe: "पोखरा" },
+  ];
+  const commodities = options?.commodities ?? [
+    { id: 10, code: "101.1", nameNe: "गोलभेंडा ठुलो (नेपाली)", canonicalUnit: "kg" },
+    { id: 11, code: "202.1", nameNe: "केरा (झापाली)", canonicalUnit: "dozen" },
+  ];
+
+  const state: InMemoryDbState = {
+    nextBatchId: 100,
+    nextObsId: 500,
+    nextPriceId: 1000,
+    batches: [],
+    quarantined: [],
+    observations: options?.seedObservations ? structuredClone(options.seedObservations) : [],
+    prices: options?.seedPrices ? structuredClone(options.seedPrices) : [],
+  };
+
+  let canonicalInsertCount = 0;
+
+  const repo: IngestionRepository = {
+    async loadCatalog() {
+      return {
+        marketsBySlug: new Map(markets.map((m) => [m.publicSlug, m])),
+        commoditiesByNameNe: new Map(commodities.map((c) => [c.nameNe.trim(), c])),
+      };
+    },
+
+    async runInTransaction<T>(fn: (tx: IngestionTx) => Promise<T>): Promise<T> {
+      // Snapshot state for true rollback simulation if the transaction throws
+      const snapshot = structuredClone(state);
+      try {
+        const tx: IngestionTx = {
+          async createBatch(input) {
+            const id = ++state.nextBatchId;
+            state.batches.push({
+              id,
+              sourceAdapter: input.sourceAdapter,
+              status: input.status,
+              recordsExtractedCount: input.recordsExtractedCount,
+              recordsAcceptedCount: input.recordsAcceptedCount,
+              recordsQuarantinedCount: input.recordsQuarantinedCount,
+              errorLog: input.errorLog ?? null,
+            });
+            return { id };
+          },
+
+          async updateBatchCounts(batchId, counts) {
+            const batch = state.batches.find((b) => b.id === batchId);
+            if (batch) {
+              batch.status = counts.status;
+              batch.recordsAcceptedCount = counts.recordsAcceptedCount;
+              batch.recordsQuarantinedCount = counts.recordsQuarantinedCount;
+              batch.errorLog = counts.errorLog ?? null;
+            }
+          },
+
+          async insertQuarantined(batchId, rows) {
+            for (const row of rows) {
+              state.quarantined.push({ batchId, ...row });
+            }
+          },
+
+          async insertSourceObservation(input) {
+            if (options?.forceInvalidObservationId) {
+              return { id: 0 };
+            }
+            const id = ++state.nextObsId;
+            state.observations.push({
+              id,
+              batchId: input.batchId,
+              marketId: input.marketId,
+              ampisCommodityId: input.ampisCommodityId,
+              observedDateAd: input.observedDateAd,
+              observedPricePrimary: input.observedPricePrimary,
+              sourceSystem: input.sourceSystem,
+            });
+            return { id };
+          },
+
+          async findCurrentCanonicalPrice(marketId, ampisCommodityId, dateAd) {
+            return (
+              state.prices.find(
+                (p) =>
+                  p.marketId === marketId &&
+                  p.ampisCommodityId === ampisCommodityId &&
+                  p.dateAd === dateAd &&
+                  p.isCurrent
+              ) ?? null
+            );
+          },
+
+          async supersedeCanonicalPrice(existingId, supersededAt, reason) {
+            const existing = state.prices.find((p) => p.id === existingId);
+            if (existing) {
+              existing.isCurrent = false;
+              existing.supersededAt = supersededAt;
+              existing.supersededReason = reason;
+            }
+          },
+
+          async insertCanonicalPrice(input) {
+            canonicalInsertCount++;
+            if (
+              options?.failOnCanonicalInsertCall &&
+              canonicalInsertCount === options.failOnCanonicalInsertCall
+            ) {
+              throw new Error("Simulated DB constraint/write failure");
+            }
+            const duplicateActive = state.prices.some(
+              (p) =>
+                p.marketId === input.marketId &&
+                p.ampisCommodityId === input.ampisCommodityId &&
+                p.dateAd === input.dateAd &&
+                p.isCurrent &&
+                input.isCurrent
+            );
+            if (duplicateActive) {
+              throw new Error("Unique constraint violation: unq_active_canonical_daily");
+            }
+            const obsExists = state.observations.some((o) => o.id === input.sourceObservationId);
+            if (!obsExists) {
+              throw new Error(`Foreign key violation: source_observation_id=${input.sourceObservationId} missing`);
+            }
+
+            const id = ++state.nextPriceId;
+            state.prices.push({
+              id,
+              marketId: input.marketId,
+              ampisCommodityId: input.ampisCommodityId,
+              dateAd: input.dateAd,
+              bsYear: input.bsYear,
+              bsMonth: input.bsMonth,
+              bsDay: input.bsDay,
+              minPrice: input.minPrice,
+              maxPrice: input.maxPrice,
+              representativePrice: input.representativePrice,
+              priceMeasureType: input.priceMeasureType,
+              canonicalUnit: input.canonicalUnit,
+              sourceSystem: input.sourceSystem,
+              sourceLabel: input.sourceLabel,
+              version: input.version,
+              isCurrent: input.isCurrent,
+              sourceObservationId: input.sourceObservationId,
+              supersededById: null,
+              supersededAt: null,
+              supersededReason: null,
+            });
+            return { id };
+          },
+
+          async linkSupersededBy(existingId, supersededById) {
+            const existing = state.prices.find((p) => p.id === existingId);
+            if (existing) {
+              existing.supersededById = supersededById;
+            }
+          },
+        };
+
+        return await fn(tx);
+      } catch (err) {
+        // Restore state on rollback
+        state.nextBatchId = snapshot.nextBatchId;
+        state.nextObsId = snapshot.nextObsId;
+        state.nextPriceId = snapshot.nextPriceId;
+        state.batches = snapshot.batches;
+        state.quarantined = snapshot.quarantined;
+        state.observations = snapshot.observations;
+        state.prices = snapshot.prices;
+        throw err;
+      }
+    },
+
+    async recordFailedBatch(input) {
+      const id = ++state.nextBatchId;
+      state.batches.push({
+        id,
+        sourceAdapter: input.sourceAdapter,
+        status: "FAILED",
+        recordsExtractedCount: input.recordsExtractedCount,
+        recordsAcceptedCount: 0,
+        recordsQuarantinedCount: input.recordsQuarantinedCount,
+        errorLog: input.errorLog,
+      });
+      if (input.quarantined) {
+        for (const q of input.quarantined) {
+          state.quarantined.push({ batchId: id, ...q });
+        }
+      }
+      return { id };
+    },
+  };
+
+  return { repo, state };
+}
+
+function buildAmpisTableHtml(
+  rows: Array<{
+    name: string;
+    unit: string;
+    min: string;
+    max: string;
+    avg: string;
+    category?: string;
+  }>
+): string {
+  const category = rows[0]?.category ?? "तरकारी";
+  const trs = rows
+    .map(
+      (r) => `
+      <tr>
+        <td class="views-field views-field-field-market-rate-commodity">${r.name}</td>
+        <td class="views-field views-field-field-market-rate-unit">${r.unit}</td>
+        <td class="views-field views-field-field-market-rate-minimum">${r.min}</td>
+        <td class="views-field views-field-field-market-rate-maximum">${r.max}</td>
+        <td class="views-field views-field-views-conditional-field-1">${r.avg}</td>
+      </tr>`
+    )
+    .join("\n");
+
+  return `<html><body><table><caption>${category}</caption><tbody>${trs}</tbody></table></body></html>`;
+}
+
+test("1. Correct source-observation linkage (no hardcoded ID=1 or cross-market reuse)", async () => {
+  const { repo, state } = createFakeRepo({
+    // Seed an unrelated historical observation with id=1 to prove it is never reused
+    seedObservations: [
+      {
+        id: 1,
+        batchId: 1,
+        marketId: 99,
+        ampisCommodityId: 99,
+        observedDateAd: "2020-01-01",
+        observedPricePrimary: "10.00",
+        sourceSystem: "OLD_SEED",
+      },
+    ],
+  });
+
+  const kalimatiHtml = buildAmpisTableHtml([
+    { name: "गोलभेंडा ठुलो (नेपाली)", unit: "के.जी.", min: "५०", max: "६०", avg: "५५" },
+  ]);
+  const pokharaHtml = buildAmpisTableHtml([
+    { name: "गोलभेंडा ठुलो (नेपाली)", unit: "kg", min: "60", max: "70", avg: "65" },
+  ]);
+
+  const summary = await runMultiMarketIngestion({
+    marketSlugs: ["kalimati", "pokhara"],
+    repo,
+    dateParts: {
+      now: new Date("2026-12-04T04:15:00Z"),
+      dateAdStr: "2026-12-04",
+      bsYear: 2083,
+      bsMonth: 8,
+      bsDay: 19,
+    },
+    fetchMarketPayload: async (slug) => ({
+      rawPayload: slug === "kalimati" ? kalimatiHtml : pokharaHtml,
+      sourceDatasetIdentifier: `ampis:${slug}`,
+      storageKey: `ampis/${slug}/2026-12-04`,
+    }),
+  });
+
+  assert.equal(summary.status, "SUCCESS");
+  assert.equal(summary.exitCode, 0);
+  assert.equal(state.prices.length, 2);
+
+  for (const price of state.prices) {
+    assert.notEqual(price.sourceObservationId, 1);
+    const linkedObs = state.observations.find((o) => o.id === price.sourceObservationId);
+    assert.ok(linkedObs, "Canonical price must link to a real source observation");
+    assert.equal(linkedObs.marketId, price.marketId);
+    assert.equal(linkedObs.ampisCommodityId, price.ampisCommodityId);
+    assert.equal(linkedObs.observedPricePrimary, price.representativePrice);
+  }
+});
+
+test("2. Missing source observation aborts transaction without leaving partial prices", async () => {
+  const { repo, state } = createFakeRepo({ forceInvalidObservationId: true });
+
+  const html = buildAmpisTableHtml([
+    { name: "गोलभेंडा ठुलो (नेपाली)", unit: "kg", min: "50", max: "60", avg: "55" },
+  ]);
+
+  await assert.rejects(
+    () =>
+      ingestMarketHtml(repo, {
+        marketSlug: "kalimati",
+        sourceAdapter: "AMPIS_PORTAL",
+        sourceSystem: "AMPIS",
+        sourceDatasetIdentifier: "ampis:kalimati",
+        storageKey: "ampis/kalimati/2026-12-04",
+        rawPayload: html,
+        fetchedAt: new Date("2026-12-04T04:15:00Z"),
+        dateAd: "2026-12-04",
+        bsYear: 2083,
+        bsMonth: 8,
+        bsDay: 19,
+      }),
+    /Missing valid source observation ID/
+  );
+
+  assert.equal(state.prices.length, 0);
+  assert.equal(state.observations.length, 0);
+});
+
+test("3. Malformed AMPIS data is rejected and sanitizer rejects partial numeric garbage", async () => {
+  assert.equal(parseNepaleseNumber("100abc"), null);
+  assert.equal(parseNepaleseNumber("12.34.56"), null);
+  assert.equal(parseNepaleseNumber("N/A"), null);
+  assert.equal(parseNepaleseNumber("रु. १,२५०.५०/-"), 1250.5);
+  assert.equal(normalizeUnit(""), "");
+
+  const { repo, state } = createFakeRepo();
+  const malformedHtml = "<html><body><div>503 Service Unavailable</div></body></html>";
+  assert.equal(parseAmpisHtml(malformedHtml).length, 0);
+
+  const res = await ingestMarketHtml(repo, {
+    marketSlug: "kalimati",
+    sourceAdapter: "AMPIS_PORTAL",
+    sourceSystem: "AMPIS",
+    sourceDatasetIdentifier: "ampis:kalimati",
+    storageKey: "ampis/kalimati/2026-12-04",
+    rawPayload: malformedHtml,
+    fetchedAt: new Date("2026-12-04T04:15:00Z"),
+    dateAd: "2026-12-04",
+    bsYear: 2083,
+    bsMonth: 8,
+    bsDay: 19,
+  });
+
+  assert.equal(res.status, "FAILED");
+  assert.equal(state.prices.length, 0);
+  assert.equal(state.batches.at(-1)?.status, "FAILED");
+});
+
+test("4. Invalid price values, unknown commodities, and unit mismatches are quarantined", async () => {
+  const { repo, state } = createFakeRepo();
+  const html = buildAmpisTableHtml([
+    // Negative price
+    { name: "गोलभेंडा ठुलो (नेपाली)", unit: "kg", min: "-10", max: "50", avg: "20" },
+    // Unit mismatch (banana expects dozen, got kg)
+    { name: "केरा (झापाली)", unit: "kg", min: "80", max: "100", avg: "90" },
+    // Unknown commodity
+    { name: "अज्ञात वस्तु", unit: "kg", min: "10", max: "20", avg: "15" },
+  ]);
+
+  const res = await ingestMarketHtml(repo, {
+    marketSlug: "kalimati",
+    sourceAdapter: "AMPIS_PORTAL",
+    sourceSystem: "AMPIS",
+    sourceDatasetIdentifier: "ampis:kalimati",
+    storageKey: "ampis/kalimati/2026-12-04",
+    rawPayload: html,
+    fetchedAt: new Date("2026-12-04T04:15:00Z"),
+    dateAd: "2026-12-04",
+    bsYear: 2083,
+    bsMonth: 8,
+    bsDay: 19,
+  });
+
+  assert.equal(res.status, "FAILED");
+  assert.equal(res.acceptedCount, 0);
+  assert.equal(res.quarantinedCount, 3);
+  assert.equal(state.prices.length, 0);
+  assert.equal(state.quarantined.length, 3);
+
+  // Also test max < min and rep > max
+  const invalidRangeHtml = buildAmpisTableHtml([
+    { name: "गोलभेंडा ठुलो (नेपाली)", unit: "kg", min: "70", max: "50", avg: "60" },
+    { name: "केरा (झापाली)", unit: "dozen", min: "80", max: "100", avg: "120" },
+  ]);
+  const res2 = await ingestMarketHtml(repo, {
+    marketSlug: "kalimati",
+    sourceAdapter: "AMPIS_PORTAL",
+    sourceSystem: "AMPIS",
+    sourceDatasetIdentifier: "ampis:kalimati",
+    storageKey: "ampis/kalimati/2026-12-04",
+    rawPayload: invalidRangeHtml,
+    fetchedAt: new Date("2026-12-04T04:15:00Z"),
+    dateAd: "2026-12-04",
+    bsYear: 2083,
+    bsMonth: 8,
+    bsDay: 19,
+  });
+
+  assert.equal(res2.status, "FAILED");
+  assert.equal(res2.quarantinedCount, 2);
+  assert.equal(state.prices.length, 0);
+});
+
+test("5. Duplicate commodity rows inside the same ingestion batch do not create duplicate current records", async () => {
+  const { repo, state } = createFakeRepo();
+  const duplicateHtml = buildAmpisTableHtml([
+    { name: "गोलभेंडा ठुलो (नेपाली)", unit: "kg", min: "50", max: "60", avg: "55" },
+    { name: "गोलभेंडा ठुलो (नेपाली)", unit: "kg", min: "52", max: "62", avg: "57" },
+  ]);
+
+  const res = await ingestMarketHtml(repo, {
+    marketSlug: "kalimati",
+    sourceAdapter: "AMPIS_PORTAL",
+    sourceSystem: "AMPIS",
+    sourceDatasetIdentifier: "ampis:kalimati",
+    storageKey: "ampis/kalimati/2026-12-04",
+    rawPayload: duplicateHtml,
+    fetchedAt: new Date("2026-12-04T04:15:00Z"),
+    dateAd: "2026-12-04",
+    bsYear: 2083,
+    bsMonth: 8,
+    bsDay: 19,
+  });
+
+  assert.equal(res.status, "SUCCESS");
+  assert.equal(res.insertedCount, 1);
+  assert.equal(res.quarantinedCount, 1);
+  assert.equal(state.prices.filter((p) => p.isCurrent).length, 1);
+  assert.equal(state.prices[0].representativePrice, "55.00");
+});
+
+test("6. Partial market failures report PARTIAL_FAILURE with non-zero exit code while preserving succeeded markets", async () => {
+  const { repo, state } = createFakeRepo();
+  const validHtml = buildAmpisTableHtml([
+    { name: "गोलभेंडा ठुलो (नेपाली)", unit: "kg", min: "50", max: "60", avg: "55" },
+  ]);
+
+  const summary = await runMultiMarketIngestion({
+    marketSlugs: ["kalimati", "pokhara"],
+    repo,
+    dateParts: {
+      now: new Date("2026-12-04T04:15:00Z"),
+      dateAdStr: "2026-12-04",
+      bsYear: 2083,
+      bsMonth: 8,
+      bsDay: 19,
+    },
+    fetchMarketPayload: async (slug) => {
+      if (slug === "pokhara") {
+        throw new Error("AMPIS returned HTTP 503 (Service Unavailable)");
+      }
+      return {
+        rawPayload: validHtml,
+        sourceDatasetIdentifier: `ampis:${slug}`,
+        storageKey: `ampis/${slug}/2026-12-04`,
+      };
+    },
+  });
+
+  assert.equal(summary.status, "PARTIAL_FAILURE");
+  assert.equal(summary.exitCode, 1);
+  assert.equal(summary.successfulMarkets.length, 1);
+  assert.equal(summary.failedMarkets.length, 1);
+  assert.equal(summary.failedMarkets[0].marketSlug, "pokhara");
+  assert.equal(state.prices.length, 1);
+  assert.equal(state.prices[0].marketId, 1);
+});
+
+test("7. Complete ingestion failure returns COMPLETE_FAILURE with non-zero exit code and preserves existing current prices", async () => {
+  const existingPrice = {
+    id: 10,
+    marketId: 1,
+    ampisCommodityId: 10,
+    dateAd: "2026-12-04",
+    bsYear: 2083,
+    bsMonth: 8,
+    bsDay: 19,
+    minPrice: "48.00",
+    maxPrice: "56.00",
+    representativePrice: "52.00",
+    priceMeasureType: "ARITHMETIC_MEAN" as const,
+    canonicalUnit: "kg",
+    sourceSystem: "AMPIS",
+    sourceLabel: null,
+    version: 1,
+    isCurrent: true,
+    sourceObservationId: 42,
+    supersededById: null,
+    supersededAt: null,
+    supersededReason: null,
+  };
+
+  const { repo, state } = createFakeRepo({
+    seedPrices: [existingPrice],
+    seedObservations: [
+      {
+        id: 42,
+        batchId: 1,
+        marketId: 1,
+        ampisCommodityId: 10,
+        observedDateAd: "2026-12-04",
+        observedPricePrimary: "52.00",
+        sourceSystem: "AMPIS",
+      },
+    ],
+  });
+
+  const summary = await runMultiMarketIngestion({
+    marketSlugs: ["kalimati", "pokhara"],
+    repo,
+    fetchMarketPayload: async () => {
+      throw new Error("Network timeout");
+    },
+  });
+
+  assert.equal(summary.status, "COMPLETE_FAILURE");
+  assert.equal(summary.exitCode, 1);
+  assert.equal(summary.successfulMarkets.length, 0);
+  assert.equal(summary.failedMarkets.length, 2);
+  // Existing valid price remains intact
+  assert.equal(state.prices.length, 1);
+  assert.equal(state.prices[0].isCurrent, true);
+  assert.equal(state.prices[0].representativePrice, "52.00");
+});
+
+test("8. Safe retry behavior: idempotent on unchanged retry, versioned on updated prices, and atomic rollback on error", async () => {
+  const { repo, state } = createFakeRepo();
+  const initialHtml = buildAmpisTableHtml([
+    { name: "गोलभेंडा ठुलो (नेपाली)", unit: "kg", min: "50", max: "60", avg: "55" },
+  ]);
+  const updatedHtml = buildAmpisTableHtml([
+    { name: "गोलभेंडा ठुलो (नेपाली)", unit: "kg", min: "55", max: "65", avg: "60" },
+  ]);
+
+  const commonInput = {
+    marketSlug: "kalimati",
+    sourceAdapter: "AMPIS_PORTAL" as const,
+    sourceSystem: "AMPIS",
+    sourceDatasetIdentifier: "ampis:kalimati",
+    storageKey: "ampis/kalimati/2026-12-04",
+    dateAd: "2026-12-04",
+    bsYear: 2083,
+    bsMonth: 8,
+    bsDay: 19,
+  };
+
+  // Run 1: initial insert
+  const r1 = await ingestMarketHtml(repo, {
+    ...commonInput,
+    rawPayload: initialHtml,
+    fetchedAt: new Date("2026-12-04T04:15:00Z"),
+  });
+  assert.equal(r1.insertedCount, 1);
+  assert.equal(state.prices.length, 1);
+  assert.equal(state.prices[0].version, 1);
+
+  // Run 2: identical retry -> idempotent no-op
+  const r2 = await ingestMarketHtml(repo, {
+    ...commonInput,
+    rawPayload: initialHtml,
+    fetchedAt: new Date("2026-12-04T05:00:00Z"),
+  });
+  assert.equal(r2.unchangedCount, 1);
+  assert.equal(r2.insertedCount, 0);
+  assert.equal(r2.supersededCount, 0);
+  assert.equal(state.prices.length, 1);
+
+  // Run 3: updated price -> supersedes v1 and creates v2
+  const r3 = await ingestMarketHtml(repo, {
+    ...commonInput,
+    rawPayload: updatedHtml,
+    fetchedAt: new Date("2026-12-04T07:15:00Z"),
+  });
+  assert.equal(r3.supersededCount, 1);
+  assert.equal(state.prices.length, 2);
+  const v1 = state.prices.find((p) => p.version === 1)!;
+  const v2 = state.prices.find((p) => p.version === 2)!;
+  assert.equal(v1.isCurrent, false);
+  assert.equal(v1.supersededById, v2.id);
+  assert.equal(v2.isCurrent, true);
+  assert.equal(v2.representativePrice, "60.00");
+
+  // Run 4: mid-transaction failure rolls back completely without corrupting v2
+  const { repo: failingRepo, state: failState } = createFakeRepo({
+    failOnCanonicalInsertCall: 2,
+  });
+  const twoRowHtml = buildAmpisTableHtml([
+    { name: "गोलभेंडा ठुलो (नेपाली)", unit: "kg", min: "50", max: "60", avg: "55" },
+    { name: "केरा (झापाली)", unit: "dozen", min: "90", max: "110", avg: "100" },
+  ]);
+  await assert.rejects(
+    () =>
+      ingestMarketHtml(failingRepo, {
+        ...commonInput,
+        rawPayload: twoRowHtml,
+        fetchedAt: new Date("2026-12-04T08:00:00Z"),
+      }),
+    /Simulated DB constraint\/write failure/
+  );
+  assert.equal(failState.prices.length, 0);
+  assert.equal(failState.observations.length, 0);
+});
+
+test("9. Historical price preservation across daily ingestion runs", async () => {
+  const historicalRow = {
+    id: 5,
+    marketId: 1,
+    ampisCommodityId: 10,
+    dateAd: "2026-12-03",
+    bsYear: 2083,
+    bsMonth: 8,
+    bsDay: 18,
+    minPrice: "40.00",
+    maxPrice: "50.00",
+    representativePrice: "45.00",
+    priceMeasureType: "ARITHMETIC_MEAN" as const,
+    canonicalUnit: "kg",
+    sourceSystem: "AMPIS",
+    sourceLabel: null,
+    version: 1,
+    isCurrent: true,
+    sourceObservationId: 11,
+    supersededById: null,
+    supersededAt: null,
+    supersededReason: null,
+  };
+
+  const { repo, state } = createFakeRepo({
+    seedPrices: [historicalRow],
+    seedObservations: [
+      {
+        id: 11,
+        batchId: 2,
+        marketId: 1,
+        ampisCommodityId: 10,
+        observedDateAd: "2026-12-03",
+        observedPricePrimary: "45.00",
+        sourceSystem: "AMPIS",
+      },
+    ],
+  });
+
+  const todayHtml = buildAmpisTableHtml([
+    { name: "गोलभेंडा ठुलो (नेपाली)", unit: "kg", min: "50", max: "60", avg: "55" },
+  ]);
+
+  const res = await ingestMarketHtml(repo, {
+    marketSlug: "kalimati",
+    sourceAdapter: "AMPIS_PORTAL",
+    sourceSystem: "AMPIS",
+    sourceDatasetIdentifier: "ampis:kalimati",
+    storageKey: "ampis/kalimati/2026-12-04",
+    rawPayload: todayHtml,
+    fetchedAt: new Date("2026-12-04T04:15:00Z"),
+    dateAd: "2026-12-04",
+    bsYear: 2083,
+    bsMonth: 8,
+    bsDay: 19,
+  });
+
+  assert.equal(res.status, "SUCCESS");
+  assert.equal(state.prices.length, 2);
+
+  const preservedYesterday = state.prices.find((p) => p.dateAd === "2026-12-03")!;
+  assert.equal(preservedYesterday.isCurrent, true);
+  assert.equal(preservedYesterday.representativePrice, "45.00");
+  assert.equal(preservedYesterday.sourceObservationId, 11);
+
+  const todayRow = state.prices.find((p) => p.dateAd === "2026-12-04")!;
+  assert.equal(todayRow.isCurrent, true);
+  assert.equal(todayRow.representativePrice, "55.00");
+  assert.notEqual(todayRow.sourceObservationId, 11);
+});

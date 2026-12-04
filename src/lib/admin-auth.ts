@@ -15,16 +15,36 @@ function fromBase64Url(value: string): Uint8Array {
   return Uint8Array.from(binary, (character) => character.charCodeAt(0));
 }
 
-async function createSignature(payload: string, secret: string): Promise<string> {
-  const key = await crypto.subtle.importKey(
+async function importHmacKey(secret: string, usages: KeyUsage[]): Promise<CryptoKey> {
+  return crypto.subtle.importKey(
     "raw",
     new TextEncoder().encode(secret),
     { name: "HMAC", hash: "SHA-256" },
     false,
-    ["sign"]
+    usages
   );
+}
+
+async function createSignature(payload: string, secret: string): Promise<string> {
+  const key = await importHmacKey(secret, ["sign"]);
   const signature = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(payload));
   return toBase64Url(new Uint8Array(signature));
+}
+
+async function verifySignature(payload: string, signature: string, secret: string): Promise<boolean> {
+  try {
+    const key = await importHmacKey(secret, ["verify"]);
+    const signatureBytes = fromBase64Url(signature);
+    const payloadBytes = new TextEncoder().encode(payload);
+    return await crypto.subtle.verify(
+      "HMAC",
+      key,
+      signatureBytes as BufferSource,
+      payloadBytes
+    );
+  } catch {
+    return false;
+  }
 }
 
 export function getAdminSessionCookieName(): string {
@@ -60,14 +80,16 @@ export async function createAdminSessionToken(): Promise<string | null> {
 
 export async function isValidAdminSession(token: string | undefined): Promise<boolean> {
   const secret = process.env.ADMIN_SESSION_SECRET;
-  if (!secret || !token) return false;
+  if (!secret || !secret.trim() || !token) return false;
 
-  const [payload, signature] = token.split(".");
+  const parts = token.split(".");
+  if (parts.length !== 2) return false;
+  const [payload, signature] = parts;
   if (!payload || !signature) return false;
 
   try {
-    const expectedSignature = await createSignature(payload, secret);
-    if (signature !== expectedSignature) return false;
+    const isValidSig = await verifySignature(payload, signature, secret);
+    if (!isValidSig) return false;
 
     const parsedPayload: unknown = JSON.parse(new TextDecoder().decode(fromBase64Url(payload)));
     if (

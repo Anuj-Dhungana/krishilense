@@ -20,7 +20,7 @@ interface MonthData {
 }
 
 export default function SeasonalChart({ data }: { data: MonthData[] }) {
-  const { t, lang, formatPrice, formatNum } = useLanguage();
+  const { t, formatPrice, formatNum } = useLanguage();
 
   if (!data || data.length === 0) {
     return (

@@ -32,14 +32,46 @@ export interface InsufficientDataCrop {
   reason: string;
 }
 
+const VALID_IRRIGATION_STATUSES = new Set(["IRRIGATED", "SEMI_IRRIGATED", "RAINFED"]);
+
+function isMonthInWindow(month: number, start: number, end: number): boolean {
+  if (start <= end) {
+    return month >= start && month <= end;
+  }
+  // Cross-year Bikram Sambat window (e.g., Chaitra 12 to Baisakh 1)
+  return month >= start || month <= end;
+}
+
+function getTimingFit(month: number, start: number, end: number): 0 | 1 | 2 {
+  if (isMonthInWindow(month, start, end)) {
+    return 2;
+  }
+  const graceMonth = (end % 12) + 1;
+  return month === graceMonth ? 1 : 0;
+}
+
 export async function POST(request: NextRequest) {
   try {
     const body = await request.json();
-    const { district_slug, irrigation_status, planting_month } = body;
+    const { district_slug, irrigation_status, planting_month } = body ?? {};
 
-    const selectedDistrictSlug = district_slug || "jhapa";
-    const selectedIrrigation = irrigation_status || "IRRIGATED";
-    const selectedMonth = parseInt(planting_month) || 6;
+    const selectedDistrictSlug = typeof district_slug === "string" && district_slug.trim()
+      ? district_slug.trim()
+      : "jhapa";
+    const selectedIrrigation = typeof irrigation_status === "string" && irrigation_status.trim()
+      ? irrigation_status.trim()
+      : "IRRIGATED";
+    if (!VALID_IRRIGATION_STATUSES.has(selectedIrrigation)) {
+      return NextResponse.json({ success: false, error: "Invalid irrigation_status" }, { status: 400 });
+    }
+
+    const parsedMonth = planting_month === undefined || planting_month === null || planting_month === ""
+      ? 6
+      : Number(planting_month);
+    if (!Number.isInteger(parsedMonth) || parsedMonth < 1 || parsedMonth > 12) {
+      return NextResponse.json({ success: false, error: "planting_month must be between 1 and 12" }, { status: 400 });
+    }
+    const selectedMonth = parsedMonth;
 
     // 1. Get District Context
     const district = await db
@@ -87,20 +119,6 @@ export async function POST(request: NextRequest) {
       .innerJoin(schema.ampisCommodities, eq(schema.cropVarietySystems.ampisCommodityId, schema.ampisCommodities.id))
       .where(eq(schema.cropCalendars.agroZone, agroZone));
 
-    // DEDUPLICATE CANDIDATES: Ensure each unique variety is only evaluated once
-    const seenVarieties = new Set<string>();
-    const candidates = rawCandidates.filter((c) => {
-      if (seenVarieties.has(c.varietySlug)) return false;
-      seenVarieties.add(c.varietySlug);
-      return true;
-    });
-
-    const cohortA: RecommendedCrop[] = [];
-    const cohortB: RecommendedCrop[] = [];
-    const cohortC: RecommendedCrop[] = [];
-    const cohortD: InsufficientDataCrop[] = [];
-    const diagnostics: string[] = [];
-
     // Benchmark Market (Kalimati)
     const market = await db
       .select()
@@ -115,7 +133,7 @@ export async function POST(request: NextRequest) {
     const marketId = market[0].id;
     const altitudeBuffer = 150;
 
-    // ⚡ PERFORMANCE BOOST: Fetch ALL baselines for Kalimati in ONE query (Avoids N+1 loop queries!)
+    // Fetch ALL baselines for Kalimati in ONE query (avoids N+1 loop queries)
     const allBaselines = await db
       .select()
       .from(schema.seasonalBaselines)
@@ -126,10 +144,22 @@ export async function POST(request: NextRequest) {
       allBaselines.map((b) => [`${b.ampisCommodityId}-${b.bsMonth}`, b])
     );
 
-    for (const crop of candidates) {
-      // -------------------------------------------------------------
-      // GATE 1: 3-Tier Agronomic Viability
-      // -------------------------------------------------------------
+    const cohortA: RecommendedCrop[] = [];
+    const cohortB: RecommendedCrop[] = [];
+    const cohortC: RecommendedCrop[] = [];
+    const cohortD: InsufficientDataCrop[] = [];
+    const diagnostics: string[] = [];
+
+    // Evaluate all calendar entries and keep the best agronomic match per variety
+    const bestByVariety = new Map<string, {
+      crop: (typeof rawCandidates)[number];
+      fitZone: 0 | 1 | 2;
+      fitWater: 0 | 1 | 2;
+      fitTiming: 0 | 1 | 2;
+      score: number;
+    }>();
+
+    for (const crop of rawCandidates) {
       let fitZone: 0 | 1 | 2 = 0;
       if (elevation >= crop.altMin && elevation <= crop.altMax) {
         fitZone = 2;
@@ -138,10 +168,8 @@ export async function POST(request: NextRequest) {
         elevation <= crop.altMax + altitudeBuffer
       ) {
         fitZone = 1;
-      } else {
-        fitZone = 0;
       }
-      
+
       let fitWater: 0 | 1 | 2 = 2;
       if (crop.baseWater === "HIGH_IRRIGATED" && selectedIrrigation === "RAINFED") {
         fitWater = 0;
@@ -149,13 +177,20 @@ export async function POST(request: NextRequest) {
         fitWater = 1;
       }
 
-      let fitTiming: 0 | 1 | 2 = 0;
-      if (selectedMonth >= crop.sowStart && selectedMonth <= crop.sowEnd) {
-        fitTiming = 2;
-      } else if (selectedMonth === crop.sowEnd + 1) {
-        fitTiming = 1;
-      }
+      const fitTiming = getTimingFit(selectedMonth, crop.sowStart, crop.sowEnd);
+      const isViable = fitZone > 0 && fitWater > 0 && fitTiming > 0;
+      const score = isViable ? fitZone + fitWater + fitTiming : -1;
 
+      const existing = bestByVariety.get(crop.varietySlug);
+      if (!existing || score > existing.score) {
+        bestByVariety.set(crop.varietySlug, { crop, fitZone, fitWater, fitTiming, score });
+      }
+    }
+
+    for (const { crop, fitZone, fitWater, fitTiming } of bestByVariety.values()) {
+      // -------------------------------------------------------------
+      // GATE 1: 3-Tier Agronomic Viability
+      // -------------------------------------------------------------
       if (fitZone === 0 || fitWater === 0 || fitTiming === 0) {
         if (fitTiming === 0) {
           diagnostics.push(`${crop.cropNameNe} (${crop.varietyNameNe}) सिजन बाहिर पर्छ।`);
@@ -170,8 +205,7 @@ export async function POST(request: NextRequest) {
       // -------------------------------------------------------------
       const avgMaturityDays = (crop.maturityMin + crop.maturityMax) / 2;
       const maturityMonthsOffset = Math.round(avgMaturityDays / 30);
-      let harvestMonth = selectedMonth + maturityMonthsOffset;
-      if (harvestMonth > 12) harvestMonth -= 12;
+      const harvestMonth = ((selectedMonth + maturityMonthsOffset - 1) % 12) + 1;
 
       // -------------------------------------------------------------
       // GATE 2: Historical Market Evidence Lookup (Instant Memory Map!)
@@ -228,6 +262,7 @@ export async function POST(request: NextRequest) {
 
     cohortA.sort((a, b) => (b.seasonalAdvantagePct ?? -99) - (a.seasonalAdvantagePct ?? -99));
     cohortB.sort((a, b) => (b.seasonalAdvantagePct ?? -99) - (a.seasonalAdvantagePct ?? -99));
+    cohortC.sort((a, b) => (b.seasonalAdvantagePct ?? -99) - (a.seasonalAdvantagePct ?? -99));
 
     return NextResponse.json({
       success: true,

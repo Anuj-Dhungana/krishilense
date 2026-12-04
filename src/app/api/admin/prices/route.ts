@@ -15,7 +15,8 @@ function getNepalDate() {
     month: "2-digit",
     day: "2-digit",
   }).format(now);
-  const bsDate = new NepaliDate(now);
+  const [y, m, d] = dateAd.split("-").map(Number);
+  const bsDate = new NepaliDate(new Date(y, m - 1, d, 12, 0, 0));
   return {
     dateAd,
     bsYear: bsDate.getYear(),
@@ -81,7 +82,9 @@ export async function POST(request: NextRequest) {
     const input = body as Record<string, unknown>;
     const marketSlug = typeof input.marketSlug === "string" ? input.marketSlug.trim() : "";
     const commodityCode = typeof input.commodityCode === "string" ? input.commodityCode.trim() : "";
-    const sourceLabel = typeof input.sourceLabel === "string" ? input.sourceLabel.trim() : null;
+    const sourceLabel = typeof input.sourceLabel === "string" && input.sourceLabel.trim()
+      ? input.sourceLabel.trim()
+      : null;
     const minPrice = Number(input.minPrice);
     const maxPrice = Number(input.maxPrice);
     const representativePrice = Number(input.representativePrice);
@@ -154,8 +157,10 @@ export async function POST(request: NextRequest) {
       RETURNING id
     `);
 
-    const rows = result as unknown as Array<{ id: number }>;
-    return NextResponse.json({ success: true, id: rows[0]?.id, dateAd: today.dateAd });
+    const rows = Array.isArray(result)
+      ? (result as Array<{ id?: number }>)
+      : ((result as { rows?: Array<{ id?: number }> }).rows ?? []);
+    return NextResponse.json({ success: true, id: rows[0]?.id ?? null, dateAd: today.dateAd });
   } catch (error: unknown) {
     console.error("Failed to save admin benchmark:", error);
     return NextResponse.json({ success: false, error: "Internal Server Error" }, { status: 500 });

@@ -8,8 +8,8 @@ export const dynamic = "force-dynamic";
 export async function GET(request: NextRequest) {
   try {
     const { searchParams } = new URL(request.url);
-    const commodityCode = searchParams.get("commodity") || "101.1";
-    const baseMarketSlug = searchParams.get("base") || "kalimati";
+    const commodityCode = (searchParams.get("commodity") || "101.1").trim();
+    const baseMarketSlug = (searchParams.get("base") || "kalimati").trim();
 
     // 1. Get commodity
     const commodity = await db

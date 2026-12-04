@@ -4,7 +4,7 @@ import Link from "next/link";
 import Image from "next/image";
 import { BarChart3, MapPin, Sprout } from "lucide-react";
 import { useLanguage, CATEGORY_NE_TO_KEY } from "../../../lib/i18n";
-import { getCropIconUrl, getCommodityThumbnail } from "../../../lib/crop-icons";
+import { getCommodityThumbnail } from "../../../lib/crop-icons";
 import IntelligenceTabs from "./intelligence-tabs";
 
 interface Props {
