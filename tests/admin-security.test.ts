@@ -1,6 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { NextRequest } from "next/server";
+
+process.env.DATABASE_URL = "postgresql://ci_test:ci_test@127.0.0.1:5432/krishilens_test";
+process.env.DATABASE_URL_UNPOOLED = "postgresql://ci_test:ci_test@127.0.0.1:5432/krishilens_test";
+
 import {
   createAdminSessionToken,
   getAdminSessionCookieName,
@@ -400,6 +404,124 @@ test("6. Invalid prices (negative, NaN, Infinity, inverted min/max, out-of-range
     assert.equal(proxyOk.status, 200);
     assert.match(proxyOk.headers.get("cache-control") ?? "", /no-store/);
   } finally {
+    setAdminRevocationStoreForTesting(null);
+  }
+});
+
+test("7. IP-wide rate limit, misconfigured secret handling, malformed JSON, and cross-origin mutation blocking", async () => {
+  process.env.ADMIN_USERNAME = "admin";
+  process.env.ADMIN_PASSWORD = "correct-horse-battery-staple";
+  process.env.ADMIN_SESSION_SECRET = TEST_SECRET;
+
+  const store = createInMemoryRateLimitStore();
+  setLoginRateLimitStoreForTesting(store);
+  setAdminRevocationStoreForTesting(createTestRevocationStore());
+
+  try {
+    const { POST: loginPost } = await import("../src/app/api/admin/login/route");
+    const { PATCH: patchCommodities } = await import(
+      "../src/app/api/admin/commodities/route"
+    );
+    const { POST: postPrices } = await import("../src/app/api/admin/prices/route");
+
+    // 20 failed attempts across distinct usernames from one IP triggers IP-level 429
+    for (let i = 1; i <= 20; i++) {
+      const req = new NextRequest("http://localhost:3000/api/admin/login", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          origin: "http://localhost:3000",
+          "x-forwarded-for": "198.51.100.77",
+        },
+        body: JSON.stringify({ username: `user-${i}`, password: "wrong" }),
+      });
+      const res = await loginPost(req);
+      assert.equal(res.status, i < 20 ? 401 : 429);
+    }
+
+    // Weak/missing ADMIN_SESSION_SECRET returns generic 500 without leaking secret details
+    process.env.ADMIN_SESSION_SECRET = "weak";
+    const weakSecretLogin = await loginPost(
+      new NextRequest("http://localhost:3000/api/admin/login", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          origin: "http://localhost:3000",
+          "x-forwarded-for": "198.51.100.88",
+        },
+        body: JSON.stringify({ username: "admin", password: "correct-horse-battery-staple" }),
+      })
+    );
+    assert.equal(weakSecretLogin.status, 500);
+    const weakBody = await weakSecretLogin.json();
+    assert.equal(weakBody.error, "Internal Server Error");
+
+    // Restore strong secret for authenticated mutation checks
+    process.env.ADMIN_SESSION_SECRET = TEST_SECRET;
+    const token = await createAdminSessionToken();
+    assert.ok(token);
+
+    // Malformed JSON on PATCH/POST returns 400
+    const badPatchJson = await patchCommodities(
+      new NextRequest("http://localhost:3000/api/admin/commodities", {
+        method: "PATCH",
+        headers: {
+          "content-type": "application/json",
+          origin: "http://localhost:3000",
+          cookie: `${getAdminSessionCookieName()}=${token}`,
+        },
+        body: "{bad",
+      })
+    );
+    assert.equal(badPatchJson.status, 400);
+
+    const badPriceJson = await postPrices(
+      new NextRequest("http://localhost:3000/api/admin/prices", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          origin: "http://localhost:3000",
+          cookie: `${getAdminSessionCookieName()}=${token}`,
+        },
+        body: "{bad",
+      })
+    );
+    assert.equal(badPriceJson.status, 400);
+
+    // Cross-origin authenticated mutation is blocked with 403
+    const crossOriginPatch = await patchCommodities(
+      new NextRequest("http://localhost:3000/api/admin/commodities", {
+        method: "PATCH",
+        headers: {
+          "content-type": "application/json",
+          origin: "https://evil.example",
+          cookie: `${getAdminSessionCookieName()}=${token}`,
+        },
+        body: JSON.stringify({ code: "101.1", imageUrl: null }),
+      })
+    );
+    assert.equal(crossOriginPatch.status, 403);
+
+    const crossOriginPrice = await postPrices(
+      new NextRequest("http://localhost:3000/api/admin/prices", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          origin: "https://evil.example",
+          cookie: `${getAdminSessionCookieName()}=${token}`,
+        },
+        body: JSON.stringify({
+          marketSlug: "kalimati",
+          commodityCode: "101.1",
+          minPrice: 40,
+          maxPrice: 60,
+          representativePrice: 50,
+        }),
+      })
+    );
+    assert.equal(crossOriginPrice.status, 403);
+  } finally {
+    setLoginRateLimitStoreForTesting(null);
     setAdminRevocationStoreForTesting(null);
   }
 });

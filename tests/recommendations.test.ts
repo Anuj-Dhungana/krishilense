@@ -1,6 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { NextRequest } from "next/server";
+
+process.env.DATABASE_URL = "postgresql://ci_test:ci_test@127.0.0.1:5432/krishilens_test";
+process.env.DATABASE_URL_UNPOOLED = "postgresql://ci_test:ci_test@127.0.0.1:5432/krishilens_test";
+
 import {
   generateRecommendations,
   recommendationRequestSchema,
@@ -485,4 +489,67 @@ test("9. Missing or insufficient historical baselines return agronomically suita
   assert.equal(result.cohort_d[0].marketEvidenceAvailable, false);
   assert.equal(result.cohort_d[0].commodityCode, "101.1");
   assert.equal(result.cohort_d[0].agronomicSuitability.isOptimal, true);
+});
+
+test("10. Municipality elevation override, water stress, altitude buffer, grace-month timing, and malformed JSON handling", async () => {
+  const { POST } = await import("../src/app/api/recommendations/route");
+
+  // Malformed JSON returns 400
+  const badJsonReq = new NextRequest("http://localhost/api/recommendations", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: "{not-valid-json",
+  });
+  const badJsonRes = await POST(badJsonReq);
+  assert.equal(badJsonRes.status, 400);
+
+  // RAINFED excludes HIGH_IRRIGATED tomato; SEMI_IRRIGATED places it into Cohort C (conditional agronomy)
+  const baselines: SeasonalBaselineRecord[] = [
+    makeBaseline(1, 101, 9, { validYearsCount: 6, historicalConfidenceScore: "90.00" }),
+  ];
+
+  const rainfed = generateRecommendations({
+    district: JHAPA_DISTRICT,
+    irrigation: "RAINFED",
+    plantingMonth: 6,
+    candidates: CANDIDATES,
+    markets: MARKETS,
+    baselines,
+  });
+  assert.equal(rainfed.cohort_a.length + rainfed.cohort_b.length + rainfed.cohort_c.length, 0);
+  assert.ok(rainfed.diagnostics.some((d) => d.includes("सिँचाइ")));
+
+  const semiIrrigated = generateRecommendations({
+    district: JHAPA_DISTRICT,
+    irrigation: "SEMI_IRRIGATED",
+    plantingMonth: 6,
+    candidates: CANDIDATES,
+    markets: MARKETS,
+    baselines,
+  });
+  assert.equal(semiIrrigated.cohort_c.length, 1);
+  assert.equal(semiIrrigated.cohort_c[0].agronomicSuitability.waterFit, 1);
+
+  // Municipality elevation (720m within ±150m of 800..1700) + wrap-around grace month (sowEnd=12 -> month=1) -> Cohort C
+  const munResult = generateRecommendations({
+    district: KATHMANDU_DISTRICT,
+    municipality: {
+      id: 1,
+      districtId: KATHMANDU_DISTRICT.id,
+      slug: "kathmandu-metro",
+      nameEn: "Kathmandu Metro",
+      nameNe: "काठमाडौं महानगर",
+      elevationMeters: 720,
+    },
+    irrigation: "IRRIGATED",
+    plantingMonth: 1,
+    candidates: CANDIDATES,
+    markets: MARKETS,
+    baselines: [makeBaseline(1, 102, 4, { validYearsCount: 6, historicalConfidenceScore: "90.00" })],
+  });
+  assert.equal(munResult.context.elevationMeters, 720);
+  assert.equal(munResult.context.selectedMarket?.marketScope, "LOCAL_MUNICIPALITY");
+  assert.equal(munResult.cohort_c.length, 1);
+  assert.equal(munResult.cohort_c[0].agronomicSuitability.zoneFit, 1);
+  assert.equal(munResult.cohort_c[0].agronomicSuitability.timingFit, 1);
 });

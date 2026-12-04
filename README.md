@@ -121,7 +121,7 @@ Never commit `.env`, `.env.local`, database URLs, passwords, or session secrets.
 | `GET /api/admin/prices` | Load markets, commodities, and today's prices |
 | `POST /api/admin/prices` | Post or update a reference benchmark |
 
-Admin API routes are protected by [src/middleware.ts](./src/middleware.ts).
+Admin API routes are protected by [src/proxy.ts](./src/proxy.ts) and route-level session/origin guards.
 
 ## Price ingestion
 
@@ -161,13 +161,43 @@ The Drizzle schema is defined in [src/db/schema.ts](./src/db/schema.ts). SQL mig
 
 After changing the schema, review the generated migration before applying it to production.
 
-## Validation commands
+## Validation commands & local testing
+
+Run the full quality gate locally before opening a pull request:
 
 ```bash
 npm run lint
 npx tsc --noEmit
+npm test
 npm run build
 ```
+
+All tests in [tests/](./tests/) run offline using isolated test data and in-memory doubles—they do not require production secrets, live AMPIS access, or a connection to Neon PostgreSQL.
+
+- [tests/ingestion.test.ts](./tests/ingestion.test.ts): AMPIS HTML parser edge cases, sanitizer validation, source-observation linkage, quarantine behavior, idempotency, partial/complete failures, and historical price preservation.
+- [tests/recommendations.test.ts](./tests/recommendations.test.ts): Regional market selection, fallback transparency, multi-calendar/cultivation-system evaluation, Zod input validation, and missing baseline handling.
+- [tests/admin-security.test.ts](./tests/admin-security.test.ts): Route-level/proxy authorization, HMAC session expiration & logout revocation, brute-force login rate limiting, URL/price Zod validation, and cross-origin blocking.
+
+## Continuous Integration (CI)
+
+Every pull request targeting `main` and every push to `main` runs [.github/workflows/ci.yml](./.github/workflows/ci.yml) on Ubuntu with Node.js 20, npm dependency caching, Next.js build caching, minimal `contents: read` permissions, and isolated CI-only environment variables (no production secrets or database migrations).
+
+### CI checks
+
+1. `npm ci` — Reproducible dependency install from `package-lock.json`.
+2. `npm run lint` — ESLint checks (`eslint-config-next` + TypeScript rules).
+3. `npx tsc --noEmit` — Strict TypeScript type checking across `src/`, `scripts/`, and `tests/`.
+4. `npm test` — Offline automated test suite (`tests/*.test.ts`).
+5. `npm run build` — Full Next.js production compilation.
+
+### Understanding a failed CI run
+
+Open the failed job in the **Actions** tab on GitHub and expand the failing step:
+
+- **Run ESLint (`npm run lint`)**: Fix unused variables, React hook lint errors, or Next.js lint violations reported with file and line numbers. Run `npm run lint` locally to reproduce.
+- **Run TypeScript typecheck (`npx tsc --noEmit`)**: Fix type mismatches or missing properties in the reported `.ts`/`.tsx` files.
+- **Run automated tests (`npm test`)**: Review the failing assertion name in `tests/*.test.ts`; run `npm test` locally (or `npx tsx --test tests/<file>.test.ts` for a single file).
+- **Run Next.js production build (`npm run build`)**: Indicates a bundling, Server/Client boundary, or static-generation error. Note that on Windows, if Turbopack hits a local CSS worker spawn issue, `npx next build --webpack` can be used as a local fallback check, while CI verifies the default `npm run build` on Linux.
 
 ## Project structure
 

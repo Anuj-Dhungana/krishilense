@@ -718,3 +718,68 @@ test("9. Historical price preservation across daily ingestion runs", async () =>
   assert.equal(todayRow.representativePrice, "55.00");
   assert.notEqual(todayRow.sourceObservationId, 11);
 });
+
+test("10. AMPIS parser edge cases: multi-category tables, derived midpoint, layout tables, and partial batch quarantine", async () => {
+  const mixedHtml = `
+    <html>
+      <body>
+        <table class="layout-nav"><tbody><tr><td>Navigation</td></tr></tbody></table>
+        <table>
+          <caption>फलफूल</caption>
+          <tbody>
+            <tr>
+              <td class="views-field-field-market-rate-commodity">केरा (झापाली)</td>
+              <td class="views-field-field-market-rate-unit">दर्जन</td>
+              <td class="views-field-field-market-rate-minimum">रु. ८०</td>
+              <td class="views-field-field-market-rate-maximum">रु. १००</td>
+              <td class="views-field-views-conditional-field-1"></td>
+            </tr>
+          </tbody>
+        </table>
+        <table>
+          <tbody>
+            <tr>
+              <td class="views-field-field-market-rate-commodity">गोलभेंडा ठुलो (नेपाली)</td>
+              <td class="views-field-field-market-rate-unit">केजी</td>
+              <td class="views-field-field-market-rate-minimum">५०</td>
+              <td class="views-field-field-market-rate-maximum"></td>
+              <td class="views-field-views-conditional-field-1">५५</td>
+            </tr>
+          </tbody>
+        </table>
+      </body>
+    </html>
+  `;
+
+  const parsed = parseAmpisHtml(mixedHtml);
+  assert.equal(parsed.length, 2);
+  assert.equal(parsed[0].categoryNe, "फलफूल");
+  assert.equal(parsed[0].unit, "dozen");
+  assert.equal(parsed[0].avgPrice, null);
+  assert.equal(parsed[1].categoryNe, "तरकारी");
+  assert.equal(parsed[1].unit, "kg");
+  assert.equal(parsed[1].maxPrice, null);
+
+  const { repo, state } = createFakeRepo();
+  const res = await ingestMarketHtml(repo, {
+    marketSlug: "kalimati",
+    sourceAdapter: "AMPIS_PORTAL",
+    sourceSystem: "AMPIS",
+    sourceDatasetIdentifier: "ampis:kalimati",
+    storageKey: "ampis/kalimati/2026-12-04",
+    rawPayload: mixedHtml,
+    fetchedAt: new Date("2026-12-04T04:15:00Z"),
+    dateAd: "2026-12-04",
+    bsYear: 2083,
+    bsMonth: 8,
+    bsDay: 19,
+  });
+
+  // First row derives MIDPOINT 90.00; second row (incomplete min/max pair) is quarantined
+  assert.equal(res.status, "SUCCESS");
+  assert.equal(res.insertedCount, 1);
+  assert.equal(res.quarantinedCount, 1);
+  assert.equal(state.batches.at(-1)?.status, "PARTIAL");
+  assert.equal(state.prices[0].representativePrice, "90.00");
+  assert.equal(state.prices[0].priceMeasureType, "MIDPOINT");
+});
