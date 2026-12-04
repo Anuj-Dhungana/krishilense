@@ -157,8 +157,8 @@ export const translations = {
   // Plan Results
   plan_results_title: { ne: "विश्लेषण नतिजा", en: "Analysis Results" },
   plan_results_note: {
-    ne: "*कालिमाटी राष्ट्रिय थोक बजारको १० वर्षे ऐतिहासिक आधारमा विश्लेषित",
-    en: "*Analyzed based on 10-year historical data from Kalimati National Wholesale Market",
+    ne: "*कृषि अनुकूलता र ऐतिहासिक थोक बजार तथ्याङ्कलाई अलग–अलग विश्लेषण गरिएको छ। विगतको मूल्य भविष्यको ग्यारेन्टी होइन।",
+    en: "*Agronomic suitability and historical wholesale market evidence are evaluated separately. Past prices do not guarantee future rates.",
   },
 
   // Cohorts
