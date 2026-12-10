@@ -242,7 +242,7 @@ function createFakeRepo(options?: {
       state.batches.push({
         id,
         sourceAdapter: input.sourceAdapter,
-        status: "FAILED",
+        status: input.status ?? "FAILED",
         recordsExtractedCount: input.recordsExtractedCount,
         recordsAcceptedCount: 0,
         recordsQuarantinedCount: input.recordsQuarantinedCount,
@@ -935,9 +935,14 @@ test("13. Sanitized empty AMPIS filter page returns zero rows, sets AMPIS_NO_DAT
     }),
   });
 
-  assert.equal(summary.status, "COMPLETE_FAILURE");
-  assert.equal(summary.exitCode, 1);
-  assert.equal(summary.failedMarkets[0].extractedCount, 0);
+  assert.equal(summary.status, "COMPLETE_NO_DATA");
+  assert.equal(summary.exitCode, 0);
+  assert.equal(summary.successfulMarkets.length, 0);
+  assert.equal(summary.noDataMarkets.length, 1);
+  assert.equal(summary.failedMarkets.length, 0);
+  assert.equal(summary.noDataMarkets[0].extractedCount, 0);
+  assert.equal(summary.noDataMarkets[0].classification, "AMPIS_NO_DATA_FOR_FILTER");
+  assert.equal(state.batches.at(-1)?.status, "NO_DATA");
   assert.equal(reportedDiagnostics.length, 1);
   assert.match(reportedDiagnostics[0], /classification=AMPIS_NO_DATA_FOR_FILTER/);
   assert.equal(state.prices.length, 1);
@@ -1064,4 +1069,271 @@ test("16. Zero-row diagnostic formatter reports all required metadata without le
     redactUrlSecrets("postgres://admin:mypassword@db.neon.tech/neondb"),
     "[REDACTED_CONNECTION_URL]"
   );
+});
+
+test("17. All markets SUCCESS returns exit code 0 and accurate summary metrics", async () => {
+  const { repo } = createFakeRepo();
+  const validFixture = loadFixture("ampis-market-price-current.html");
+
+  const summary = await runMultiMarketIngestion({
+    marketSlugs: ["kalimati", "pokhara"],
+    repo,
+    fetchMarketPayload: async (slug) => ({
+      rawPayload: validFixture,
+      sourceDatasetIdentifier: `ampis:${slug}`,
+      storageKey: `ampis/${slug}/2026-12-10`,
+      diagnostics: { ampisMarketId: slug === "kalimati" ? "23" : "10", httpStatus: 200 },
+    }),
+  });
+
+  assert.equal(summary.status, "SUCCESS");
+  assert.equal(summary.exitCode, 0);
+  assert.equal(summary.totalMarkets, 2);
+  assert.equal(summary.successfulMarkets.length, 2);
+  assert.equal(summary.noDataMarkets.length, 0);
+  assert.equal(summary.failedMarkets.length, 0);
+  assert.equal(summary.totalRowsExtracted, 6);
+  assert.equal(summary.totalRecordsInserted, 4); // 2 known commodities x 2 markets
+  assert.equal(summary.totalRecordsQuarantined, 2); // 1 unseeded commodity per market
+  assert.equal(summary.coveragePercentage, 100);
+});
+
+test("18. SUCCESS combined with NO_DATA returns exit code 0 and separates no-data from failures", async () => {
+  const { repo, state } = createFakeRepo();
+  const validFixture = loadFixture("ampis-market-price-current.html");
+  const emptyFixture = loadFixture("ampis-market-price-empty.html");
+
+  const summary = await runMultiMarketIngestion({
+    marketSlugs: ["kalimati", "pokhara"],
+    repo,
+    fetchMarketPayload: async (slug) => ({
+      rawPayload: slug === "kalimati" ? validFixture : emptyFixture,
+      sourceDatasetIdentifier: `ampis:${slug}`,
+      storageKey: `ampis/${slug}/2026-12-10`,
+      diagnostics: { ampisMarketId: slug === "kalimati" ? "23" : "10", httpStatus: 200 },
+    }),
+  });
+
+  assert.equal(summary.status, "SUCCESS_WITH_NO_DATA");
+  assert.equal(summary.exitCode, 0);
+  assert.equal(summary.totalMarkets, 2);
+  assert.equal(summary.successfulMarkets.length, 1);
+  assert.equal(summary.noDataMarkets.length, 1);
+  assert.equal(summary.noDataMarkets[0].marketSlug, "pokhara");
+  assert.equal(summary.failedMarkets.length, 0);
+  assert.equal(summary.totalRowsExtracted, 3);
+  assert.equal(summary.totalRecordsInserted, 2);
+  assert.equal(summary.totalRecordsQuarantined, 1);
+  assert.equal(summary.coveragePercentage, 50);
+
+  // Pokhara NO_DATA must never create observations or prices
+  assert.equal(state.observations.filter((o) => o.marketId === 2).length, 0);
+  assert.equal(state.prices.filter((p) => p.marketId === 2).length, 0);
+  assert.ok(state.batches.some((b) => b.status === "NO_DATA"));
+});
+
+test("19. All markets NO_DATA returns COMPLETE_NO_DATA with exit code 0 and 0% coverage", async () => {
+  const { repo, state } = createFakeRepo();
+  const emptyFixture = loadFixture("ampis-market-price-empty.html");
+
+  const summary = await runMultiMarketIngestion({
+    marketSlugs: ["kalimati", "pokhara"],
+    repo,
+    fetchMarketPayload: async (slug) => ({
+      rawPayload: emptyFixture,
+      sourceDatasetIdentifier: `ampis:${slug}`,
+      storageKey: `ampis/${slug}/2026-12-10`,
+      diagnostics: { httpStatus: 200 },
+    }),
+  });
+
+  assert.equal(summary.status, "COMPLETE_NO_DATA");
+  assert.equal(summary.exitCode, 0);
+  assert.equal(summary.successfulMarkets.length, 0);
+  assert.equal(summary.noDataMarkets.length, 2);
+  assert.equal(summary.failedMarkets.length, 0);
+  assert.equal(summary.coveragePercentage, 0);
+  assert.equal(state.prices.length, 0);
+  assert.equal(state.batches.filter((b) => b.status === "NO_DATA").length, 2);
+});
+
+test("20. SUCCESS combined with genuine FAILED returns PARTIAL_FAILURE and exit code 1", async () => {
+  const { repo } = createFakeRepo();
+  const validFixture = loadFixture("ampis-market-price-current.html");
+
+  const summary = await runMultiMarketIngestion({
+    marketSlugs: ["kalimati", "pokhara"],
+    repo,
+    fetchMarketPayload: async (slug) => ({
+      rawPayload: slug === "kalimati" ? validFixture : "<html><body>Broken page</body></html>",
+      sourceDatasetIdentifier: `ampis:${slug}`,
+      storageKey: `ampis/${slug}/2026-12-10`,
+      diagnostics: { httpStatus: 200 },
+    }),
+  });
+
+  assert.equal(summary.status, "PARTIAL_FAILURE");
+  assert.equal(summary.exitCode, 1);
+  assert.equal(summary.successfulMarkets.length, 1);
+  assert.equal(summary.noDataMarkets.length, 0);
+  assert.equal(summary.failedMarkets.length, 1);
+});
+
+test("21. NO_DATA combined with genuine FAILED returns exit code 1", async () => {
+  const { repo } = createFakeRepo();
+  const emptyFixture = loadFixture("ampis-market-price-empty.html");
+
+  const summary = await runMultiMarketIngestion({
+    marketSlugs: ["kalimati", "pokhara"],
+    repo,
+    fetchMarketPayload: async (slug) => {
+      if (slug === "pokhara") {
+        throw new Error("Connection reset by peer");
+      }
+      return {
+        rawPayload: emptyFixture,
+        sourceDatasetIdentifier: `ampis:${slug}`,
+        storageKey: `ampis/${slug}/2026-12-10`,
+        diagnostics: { httpStatus: 200 },
+      };
+    },
+  });
+
+  assert.equal(summary.status, "COMPLETE_FAILURE");
+  assert.equal(summary.exitCode, 1);
+  assert.equal(summary.successfulMarkets.length, 0);
+  assert.equal(summary.noDataMarkets.length, 1);
+  assert.equal(summary.failedMarkets.length, 1);
+  assert.equal(summary.failedMarkets[0].marketSlug, "pokhara");
+});
+
+test("22. Access-denied response and non-200 HTTP status classify as FAILED, never NO_DATA", async () => {
+  const { repo, state } = createFakeRepo();
+  const accessDeniedWithForm = `
+    <html>
+      <head><title>403 Forbidden - Attention Required</title></head>
+      <body>
+        <h1>Access Denied</h1>
+        <form id="views-exposed-form-bajar-price-list-page-1" action="/market-price-comparison"></form>
+      </body>
+    </html>
+  `;
+  const emptyFixture = loadFixture("ampis-market-price-empty.html");
+
+  const summary = await runMultiMarketIngestion({
+    marketSlugs: ["kalimati", "pokhara"],
+    repo,
+    fetchMarketPayload: async (slug) => ({
+      rawPayload: slug === "kalimati" ? accessDeniedWithForm : emptyFixture,
+      sourceDatasetIdentifier: `ampis:${slug}`,
+      storageKey: `ampis/${slug}/2026-12-10`,
+      // pokhara simulates HTTP 403 even with filter HTML
+      diagnostics: { httpStatus: slug === "kalimati" ? 200 : 403 },
+    }),
+  });
+
+  assert.equal(summary.exitCode, 1);
+  assert.equal(summary.noDataMarkets.length, 0);
+  assert.equal(summary.failedMarkets.length, 2);
+  assert.equal(state.batches.every((b) => b.status === "FAILED"), true);
+});
+
+test("23. Unexpected HTML structure and broken view tables classify as FAILED, never NO_DATA", async () => {
+  const { repo } = createFakeRepo();
+  const brokenTableHtml = `
+    <html>
+      <head><title>Agriculture Market Price Information System (AMPIS)</title></head>
+      <body>
+        <form id="views-exposed-form-bajar-price-list-page-1" action="/market-price-comparison"></form>
+        <div class="view-content">
+          <table class="cols-8">
+            <tbody>
+              <tr><td class="changed-class">टमाटर</td><td class="changed-price">50</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </body>
+    </html>
+  `;
+  const randomHtml = "<html><head><title>Home</title></head><body><p>Welcome</p></body></html>";
+
+  const summary = await runMultiMarketIngestion({
+    marketSlugs: ["kalimati", "pokhara"],
+    repo,
+    fetchMarketPayload: async (slug) => ({
+      rawPayload: slug === "kalimati" ? brokenTableHtml : randomHtml,
+      sourceDatasetIdentifier: `ampis:${slug}`,
+      storageKey: `ampis/${slug}/2026-12-10`,
+      diagnostics: { httpStatus: 200 },
+    }),
+  });
+
+  assert.equal(summary.exitCode, 1);
+  assert.equal(summary.noDataMarkets.length, 0);
+  assert.equal(summary.failedMarkets.length, 2);
+  assert.equal(summary.failedMarkets[0].classification, "UNEXPECTED_STRUCTURE");
+  assert.equal(summary.failedMarkets[1].classification, "UNEXPECTED_STRUCTURE");
+});
+
+test("24. Existing current and same-day prices remain untouched when a market returns NO_DATA", async () => {
+  const todayExistingPrice = {
+    id: 30,
+    marketId: 1,
+    ampisCommodityId: 10,
+    dateAd: "2026-12-10",
+    bsYear: 2083,
+    bsMonth: 8,
+    bsDay: 24,
+    minPrice: "50.00",
+    maxPrice: "60.00",
+    representativePrice: "55.00",
+    priceMeasureType: "ARITHMETIC_MEAN" as const,
+    canonicalUnit: "kg",
+    sourceSystem: "AMPIS",
+    sourceLabel: null,
+    version: 1,
+    isCurrent: true,
+    sourceObservationId: 90,
+    supersededById: null,
+    supersededAt: null,
+    supersededReason: null,
+  };
+
+  const { repo, state } = createFakeRepo({
+    seedPrices: [todayExistingPrice],
+    seedObservations: [
+      {
+        id: 90,
+        batchId: 5,
+        marketId: 1,
+        ampisCommodityId: 10,
+        observedDateAd: "2026-12-10",
+        observedPricePrimary: "55.00",
+        sourceSystem: "AMPIS",
+      },
+    ],
+  });
+
+  const emptyFixture = loadFixture("ampis-market-price-empty.html");
+  const res = await ingestMarketHtml(repo, {
+    marketSlug: "kalimati",
+    sourceAdapter: "AMPIS_PORTAL",
+    sourceSystem: "AMPIS",
+    sourceDatasetIdentifier: "ampis:kalimati:2083-8-24",
+    storageKey: "ampis/kalimati/2026-12-10",
+    rawPayload: emptyFixture,
+    fetchedAt: new Date("2026-12-10T10:00:00Z"),
+    dateAd: "2026-12-10",
+    bsYear: 2083,
+    bsMonth: 8,
+    bsDay: 24,
+    diagnostics: { httpStatus: 200 },
+  });
+
+  assert.equal(res.status, "NO_DATA");
+  assert.equal(state.prices.length, 1);
+  assert.equal(state.prices[0].isCurrent, true);
+  assert.equal(state.prices[0].supersededById, null);
+  assert.equal(state.prices[0].representativePrice, "55.00");
+  assert.equal(state.observations.length, 1);
 });

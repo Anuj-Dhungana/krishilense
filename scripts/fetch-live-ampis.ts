@@ -199,22 +199,43 @@ async function runAmpisIngestion() {
 
     console.log("\n📊 AMPIS Ingestion Summary:");
     console.log(`  Status: ${summary.status}`);
-    console.log(`  Succeeded: ${summary.successfulMarkets.length}/${summary.totalMarkets}`);
-    console.log(`  Failed: ${summary.failedMarkets.length}/${summary.totalMarkets}`);
+    console.log(`  Total markets: ${summary.totalMarkets}`);
+    console.log(`  Successful markets: ${summary.successfulMarkets.length}/${summary.totalMarkets}`);
+    console.log(`  No-data markets: ${summary.noDataMarkets.length}/${summary.totalMarkets}`);
+    console.log(`  Failed markets: ${summary.failedMarkets.length}/${summary.totalMarkets}`);
+    console.log(`  Coverage percentage: ${summary.coveragePercentage.toFixed(1)}%`);
+    console.log(`  Total rows extracted: ${summary.totalRowsExtracted}`);
+    console.log(`  Total records inserted: ${summary.totalRecordsInserted}`);
+    console.log(`  Total records quarantined: ${summary.totalRecordsQuarantined}`);
 
     for (const ok of summary.successfulMarkets) {
       console.log(
-        `  ✓ ${ok.marketSlug}: batch #${ok.batchId}, extracted=${ok.extractedCount}, inserted=${ok.insertedCount}, superseded=${ok.supersededCount}, unchanged=${ok.unchangedCount}, quarantined=${ok.quarantinedCount}`
+        `  ✓ ${ok.marketSlug} [SUCCESS]: batch #${ok.batchId}, extracted=${ok.extractedCount}, inserted=${ok.insertedCount}, superseded=${ok.supersededCount}, unchanged=${ok.unchangedCount}, quarantined=${ok.quarantinedCount}`
+      );
+    }
+
+    for (const noData of summary.noDataMarkets) {
+      console.warn(
+        `  ⚠ ${noData.marketSlug} [NO_DATA]: batch #${noData.batchId ?? "none"}, reason=${noData.error ?? "No published AMPIS data"}`
       );
     }
 
     for (const fail of summary.failedMarkets) {
-      console.error(`  ❌ ${fail.marketSlug}: ${fail.error ?? "Unknown error"}`);
+      console.error(
+        `  ❌ ${fail.marketSlug} [FAILED]: ${fail.error ?? "Unknown error"}`
+      );
     }
 
     if (summary.exitCode !== 0) {
       process.exitCode = summary.exitCode;
-      console.error(`\n❌ AMPIS ingestion finished with ${summary.status}.`);
+      console.error(`\n❌ AMPIS ingestion finished with ${summary.status} (exit code 1).`);
+      return;
+    }
+
+    if (summary.noDataMarkets.length > 0) {
+      console.log(
+        `\n✓ AMPIS ingestion complete (${summary.status}): ${summary.successfulMarkets.length} succeeded, ${summary.noDataMarkets.length} no-data, 0 failed (exit code 0).`
+      );
       return;
     }
 

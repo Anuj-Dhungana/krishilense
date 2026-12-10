@@ -185,6 +185,7 @@ function classifyEmptyParseResult(params: {
   tableCount: number;
   hasExposedFilterForm: boolean;
   hasComparisonTableOrForm: boolean;
+  hasUnparsedDataTable: boolean;
   viewEmptyMessage: string;
 }): AmpisHtmlClassification {
   if (!params.rawHtml.trim()) {
@@ -205,7 +206,10 @@ function classifyEmptyParseResult(params: {
     return "MARKET_COMPARISON_PAGE";
   }
 
-  if (params.hasExposedFilterForm || params.viewEmptyMessage.length > 0) {
+  if (
+    !params.hasUnparsedDataTable &&
+    (params.hasExposedFilterForm || params.viewEmptyMessage.length > 0)
+  ) {
     return "AMPIS_NO_DATA_FOR_FILTER";
   }
 
@@ -246,6 +250,9 @@ export function parseAmpisHtmlWithDiagnostics(html: string): AmpisParseResult {
     $("#views-exposed-form-bajar-price-list-page-3").length > 0 ||
     $("table.cols-4").length > 0 ||
     $("table tbody tr .views-field-field-user-address").length > 0;
+  const hasUnparsedDataTable =
+    $(".view-content table tbody tr").length > 0 ||
+    $("table.cols-8 tbody tr, table.cols-5 tbody tr").length > 0;
   const htmlExcerpt = buildSanitizedHtmlExcerpt(html);
 
   // Reject error / access-denied pages immediately so no accidental text becomes data
@@ -368,6 +375,7 @@ export function parseAmpisHtmlWithDiagnostics(html: string): AmpisParseResult {
           tableCount,
           hasExposedFilterForm,
           hasComparisonTableOrForm,
+          hasUnparsedDataTable,
           viewEmptyMessage,
         });
 

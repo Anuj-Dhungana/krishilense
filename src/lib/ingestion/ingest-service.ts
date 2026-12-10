@@ -4,8 +4,8 @@ import NepaliDate from "nepali-date-converter";
 import type { PgTransaction } from "drizzle-orm/pg-core";
 import * as schema from "../../db/schema";
 import {
-  parseAmpisHtml,
   parseAmpisHtmlWithDiagnostics,
+  type AmpisHtmlClassification,
   type ParsedCommodityRow,
 } from "./parsers/ampis-parser";
 import { normalizeUnit } from "./sanitizer";
@@ -90,7 +90,8 @@ export interface MarketIngestInput {
 
 export interface MarketIngestResult {
   marketSlug: string;
-  status: "SUCCESS" | "FAILED";
+  status: "SUCCESS" | "NO_DATA" | "FAILED";
+  classification?: AmpisHtmlClassification;
   batchId?: number;
   extractedCount: number;
   acceptedCount: number;
@@ -145,11 +146,17 @@ export function formatZeroRowsDiagnostics(params: {
   marketSlug: string;
   rawPayload: string;
   metadata?: FetchDiagnosticMetadata;
+  outcome?: "NO_DATA" | "FAILED";
 }): string {
   const { diagnostics } = parseAmpisHtmlWithDiagnostics(params.rawPayload);
   const meta = params.metadata;
+  const label =
+    params.outcome === "NO_DATA" ||
+    diagnostics.detectedClassification === "AMPIS_NO_DATA_FOR_FILTER"
+      ? "AMPIS NO-DATA DIAGNOSTICS"
+      : "AMPIS ZERO-ROW DIAGNOSTICS";
   const lines = [
-    `[AMPIS ZERO-ROW DIAGNOSTICS] market=${params.marketSlug} ampisMarketId=${meta?.ampisMarketId ?? "unknown"}`,
+    `[${label}] market=${params.marketSlug} ampisMarketId=${meta?.ampisMarketId ?? "unknown"}`,
     `  requestedUrl=${redactUrlSecrets(meta?.requestedUrl)}`,
     `  httpStatus=${meta?.httpStatus ?? "unknown"} contentType=${redactSensitiveText(meta?.contentType ?? "unknown")} htmlLength=${params.rawPayload.length}`,
     `  finalUrl=${redactUrlSecrets(meta?.finalUrl)}`,
@@ -164,11 +171,21 @@ export function formatZeroRowsDiagnostics(params: {
 }
 
 export interface MultiMarketIngestSummary {
-  status: "SUCCESS" | "PARTIAL_FAILURE" | "COMPLETE_FAILURE";
+  status:
+    | "SUCCESS"
+    | "SUCCESS_WITH_NO_DATA"
+    | "COMPLETE_NO_DATA"
+    | "PARTIAL_FAILURE"
+    | "COMPLETE_FAILURE";
   exitCode: 0 | 1;
   totalMarkets: number;
   successfulMarkets: MarketIngestResult[];
+  noDataMarkets: MarketIngestResult[];
   failedMarkets: MarketIngestResult[];
+  totalRowsExtracted: number;
+  totalRecordsInserted: number;
+  totalRecordsQuarantined: number;
+  coveragePercentage: number;
 }
 
 export interface IngestionTx {
@@ -256,6 +273,7 @@ export interface IngestionRepository {
   }>;
   runInTransaction<T>(fn: (tx: IngestionTx) => Promise<T>): Promise<T>;
   recordFailedBatch?(input: {
+    status?: "FAILED" | "NO_DATA";
     sourceAdapter: string;
     fetchedAt: Date;
     payloadChecksumSha256: string;
@@ -421,20 +439,44 @@ export async function ingestValidatedMarketRows(
   market: CatalogMarket,
   validRows: ValidatedPriceRow[],
   quarantinedRows: QuarantinedRowInput[],
-  extractedCount: number
+  extractedCount: number,
+  htmlClassification?: AmpisHtmlClassification
 ): Promise<MarketIngestResult> {
   const checksum = createHash("sha256")
     .update(input.rawPayload.trim())
     .digest("hex");
 
   if (validRows.length === 0) {
-    const reason =
-      extractedCount === 0
-        ? `No commodity rows extracted for market ${input.marketSlug}`
-        : `All ${extractedCount} extracted rows failed validation for market ${input.marketSlug}`;
+    const httpStatusOk =
+      input.diagnostics?.httpStatus === undefined ||
+      (input.diagnostics.httpStatus >= 200 && input.diagnostics.httpStatus < 300);
+    const isNoData =
+      extractedCount === 0 &&
+      !input.parsedRows &&
+      httpStatusOk &&
+      htmlClassification === "AMPIS_NO_DATA_FOR_FILTER";
 
+    const outcomeStatus: "NO_DATA" | "FAILED" = isNoData ? "NO_DATA" : "FAILED";
+    const reason = isNoData
+      ? `No published AMPIS commodity rows for market ${input.marketSlug}`
+      : extractedCount === 0
+      ? `No commodity rows extracted for market ${input.marketSlug}`
+      : `All ${extractedCount} extracted rows failed validation for market ${input.marketSlug}`;
+
+    const diagnosticReport =
+      extractedCount === 0
+        ? formatZeroRowsDiagnostics({
+            marketSlug: input.marketSlug,
+            rawPayload: input.rawPayload,
+            metadata: input.diagnostics,
+            outcome: outcomeStatus,
+          })
+        : undefined;
+
+    let batchId: number | undefined;
     if (repo.recordFailedBatch) {
-      const failedBatch = await repo.recordFailedBatch({
+      const recordedBatch = await repo.recordFailedBatch({
+        status: outcomeStatus,
         sourceAdapter: input.sourceAdapter,
         fetchedAt: input.fetchedAt,
         payloadChecksumSha256: checksum,
@@ -445,43 +487,14 @@ export async function ingestValidatedMarketRows(
         errorLog: reason,
         quarantined: quarantinedRows,
       });
-
-      const diagnosticReport =
-        extractedCount === 0
-          ? formatZeroRowsDiagnostics({
-              marketSlug: input.marketSlug,
-              rawPayload: input.rawPayload,
-              metadata: input.diagnostics,
-            })
-          : undefined;
-
-      return {
-        marketSlug: input.marketSlug,
-        status: "FAILED",
-        batchId: failedBatch.id,
-        extractedCount,
-        acceptedCount: 0,
-        insertedCount: 0,
-        supersededCount: 0,
-        unchangedCount: 0,
-        quarantinedCount: quarantinedRows.length,
-        error: reason,
-        ...(diagnosticReport ? { diagnosticReport } : {}),
-      };
+      batchId = recordedBatch.id;
     }
-
-    const diagnosticReport =
-      extractedCount === 0
-        ? formatZeroRowsDiagnostics({
-            marketSlug: input.marketSlug,
-            rawPayload: input.rawPayload,
-            metadata: input.diagnostics,
-          })
-        : undefined;
 
     return {
       marketSlug: input.marketSlug,
-      status: "FAILED",
+      status: outcomeStatus,
+      ...(htmlClassification ? { classification: htmlClassification } : {}),
+      ...(batchId !== undefined ? { batchId } : {}),
       extractedCount,
       acceptedCount: 0,
       insertedCount: 0,
@@ -658,15 +671,58 @@ export async function ingestMarketHtml(
     };
   }
 
+  if (
+    input.diagnostics?.httpStatus !== undefined &&
+    (input.diagnostics.httpStatus < 200 || input.diagnostics.httpStatus >= 300)
+  ) {
+    const reason = `HTTP error status ${input.diagnostics.httpStatus} received for market ${input.marketSlug}`;
+    const diagnosticReport = formatZeroRowsDiagnostics({
+      marketSlug: input.marketSlug,
+      rawPayload: input.rawPayload ?? "",
+      metadata: input.diagnostics,
+      outcome: "FAILED",
+    });
+    if (repo.recordFailedBatch) {
+      await repo.recordFailedBatch({
+        status: "FAILED",
+        sourceAdapter: input.sourceAdapter,
+        fetchedAt: input.fetchedAt,
+        payloadChecksumSha256: createHash("sha256")
+          .update((input.rawPayload ?? "").trim())
+          .digest("hex"),
+        storageKey: input.storageKey,
+        rawPayload: input.rawPayload ?? "",
+        recordsExtractedCount: 0,
+        recordsQuarantinedCount: 0,
+        errorLog: reason,
+      });
+    }
+    return {
+      marketSlug: input.marketSlug,
+      status: "FAILED",
+      classification: "HTTP_ERROR_PAGE",
+      extractedCount: 0,
+      acceptedCount: 0,
+      insertedCount: 0,
+      supersededCount: 0,
+      unchangedCount: 0,
+      quarantinedCount: 0,
+      error: reason,
+      diagnosticReport,
+    };
+  }
+
   if (!input.rawPayload || !input.rawPayload.trim()) {
     const reason = `Empty payload received for market ${input.marketSlug}`;
     const diagnosticReport = formatZeroRowsDiagnostics({
       marketSlug: input.marketSlug,
       rawPayload: input.rawPayload ?? "",
       metadata: input.diagnostics,
+      outcome: "FAILED",
     });
     if (repo.recordFailedBatch) {
       await repo.recordFailedBatch({
+        status: "FAILED",
         sourceAdapter: input.sourceAdapter,
         fetchedAt: input.fetchedAt,
         payloadChecksumSha256: createHash("sha256").update("").digest("hex"),
@@ -680,6 +736,7 @@ export async function ingestMarketHtml(
     return {
       marketSlug: input.marketSlug,
       status: "FAILED",
+      classification: "EMPTY_HTML",
       extractedCount: 0,
       acceptedCount: 0,
       insertedCount: 0,
@@ -691,9 +748,12 @@ export async function ingestMarketHtml(
     };
   }
 
-  const parsedRows = input.parsedRows ?? parseAmpisHtml(input.rawPayload);
+  const parsedResult = input.parsedRows
+    ? { rows: input.parsedRows, diagnostics: undefined }
+    : parseAmpisHtmlWithDiagnostics(input.rawPayload);
+
   const { valid, quarantined } = validateParsedRows(
-    parsedRows,
+    parsedResult.rows,
     commoditiesByNameNe,
     input.priceMeasureType ?? "ARITHMETIC_MEAN"
   );
@@ -704,7 +764,8 @@ export async function ingestMarketHtml(
     market,
     valid,
     quarantined,
-    parsedRows.length
+    parsedResult.rows.length,
+    parsedResult.diagnostics?.detectedClassification
   );
 }
 
@@ -734,6 +795,7 @@ export async function runMultiMarketIngestion(options: {
 
   const catalog = await repo.loadCatalog();
   const successfulMarkets: MarketIngestResult[] = [];
+  const noDataMarkets: MarketIngestResult[] = [];
   const failedMarkets: MarketIngestResult[] = [];
 
   for (const marketSlug of marketSlugs) {
@@ -780,13 +842,18 @@ export async function runMultiMarketIngestion(options: {
         if (result.diagnosticReport && onZeroRowsExtracted) {
           onZeroRowsExtracted(result.diagnosticReport, result);
         }
-        failedMarkets.push(result);
+        if (result.status === "NO_DATA") {
+          noDataMarkets.push(result);
+        } else {
+          failedMarkets.push(result);
+        }
       }
     } catch (error: unknown) {
       const message = formatSafeDbError(error, `ingest market ${marketSlug}`);
       if (repo.recordFailedBatch) {
         try {
           await repo.recordFailedBatch({
+            status: "FAILED",
             sourceAdapter,
             fetchedAt: dateParts.now,
             payloadChecksumSha256: createHash("sha256").update(message).digest("hex"),
@@ -815,19 +882,46 @@ export async function runMultiMarketIngestion(options: {
     }
   }
 
-  const status: MultiMarketIngestSummary["status"] =
-    failedMarkets.length === 0
-      ? "SUCCESS"
-      : successfulMarkets.length === 0
-      ? "COMPLETE_FAILURE"
-      : "PARTIAL_FAILURE";
+  const allResults = [...successfulMarkets, ...noDataMarkets, ...failedMarkets];
+  const totalMarkets = marketSlugs.length;
+  const totalRowsExtracted = allResults.reduce((acc, r) => acc + r.extractedCount, 0);
+  const totalRecordsInserted = allResults.reduce((acc, r) => acc + r.insertedCount, 0);
+  const totalRecordsQuarantined = allResults.reduce((acc, r) => acc + r.quarantinedCount, 0);
+  const coveragePercentage =
+    totalMarkets > 0
+      ? Number(((successfulMarkets.length / totalMarkets) * 100).toFixed(1))
+      : 0;
+
+  let status: MultiMarketIngestSummary["status"];
+  let exitCode: 0 | 1;
+
+  if (totalMarkets === 0) {
+    status = "COMPLETE_FAILURE";
+    exitCode = 1;
+  } else if (failedMarkets.length > 0) {
+    status = successfulMarkets.length === 0 ? "COMPLETE_FAILURE" : "PARTIAL_FAILURE";
+    exitCode = 1;
+  } else {
+    status =
+      noDataMarkets.length === 0
+        ? "SUCCESS"
+        : successfulMarkets.length === 0
+        ? "COMPLETE_NO_DATA"
+        : "SUCCESS_WITH_NO_DATA";
+    exitCode = 0;
+  }
 
   return {
     status,
-    exitCode: failedMarkets.length === 0 ? 0 : 1,
-    totalMarkets: marketSlugs.length,
+    exitCode,
+    totalMarkets,
     successfulMarkets,
+    noDataMarkets,
     failedMarkets,
+    totalRowsExtracted,
+    totalRecordsInserted,
+    totalRecordsQuarantined,
+    coveragePercentage,
   };
 }
 
@@ -1043,7 +1137,7 @@ export function createDrizzleIngestionRepository(dbClient: DrizzleDbLike): Inges
             payloadChecksumSha256: input.payloadChecksumSha256,
             storageKey: input.storageKey,
             rawPayload: input.rawPayload,
-            status: "FAILED",
+            status: input.status ?? "FAILED",
             recordsExtractedCount: input.recordsExtractedCount,
             recordsAcceptedCount: 0,
             recordsQuarantinedCount: input.recordsQuarantinedCount,
