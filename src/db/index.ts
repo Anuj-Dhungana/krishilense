@@ -40,6 +40,16 @@ export function getWorkerDb() {
     workerPoolInstance.on("error", (err: unknown) => {
       console.error(formatSafeDbError(err, "worker pool idle error"));
     });
+    workerPoolInstance.on("connect", (client: unknown) => {
+      const emitter = client as {
+        on?: (event: string, listener: (err: unknown) => void) => void;
+      };
+      if (typeof emitter?.on === "function") {
+        emitter.on("error", (err: unknown) => {
+          console.error(formatSafeDbError(err, "worker pool client error"));
+        });
+      }
+    });
     workerDbInstance = drizzleServerless(workerPoolInstance, { schema });
   }
 

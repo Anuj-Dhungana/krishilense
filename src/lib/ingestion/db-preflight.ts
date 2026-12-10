@@ -135,8 +135,9 @@ export function redactSensitiveText(input: string): string {
     /\b(?:postgres(?:ql)?|https?|wss?):\/\/[^@\s]+@[^\s/]+(?:\/[^\s?#]*)?(?:\?[^\s#]*)?/giu,
     "[REDACTED_CONNECTION_URL]"
   );
+  out = out.replace(/\bBearer\s+[A-Za-z0-9._\-+/=]+/giu, "Bearer [REDACTED]");
   out = out.replace(
-    /\b(password|passwd|pwd|secret|token|apikey|api_key)\s*[:=]\s*[^\s,;]+/giu,
+    /\b(password|passwd|pwd|secret|token|apikey|api_key|cookie|set-cookie|authorization)\s*[:=]\s*[^\s,;]+/giu,
     "$1=[REDACTED]"
   );
 
@@ -176,6 +177,25 @@ export function extractSafeErrorChain(error: unknown, maxDepth = 5): SafeErrorNo
       });
 
       current = record.cause;
+    } else if (typeof current === "object") {
+      const record = current as Record<string, unknown>;
+      const eventType = typeof record.type === "string" ? record.type : "object";
+      const nestedMessage =
+        typeof record.message === "string" && record.message.trim()
+          ? record.message
+          : eventType === "error"
+          ? "WebSocket/stream error event"
+          : String(current);
+      chain.push({
+        name: eventType,
+        code: typeof record.code === "string" ? record.code : null,
+        message: redactSensitiveText(nestedMessage),
+      });
+      if (record.error !== undefined && record.error !== current) {
+        current = record.error;
+      } else {
+        break;
+      }
     } else {
       chain.push({
         name: typeof current,

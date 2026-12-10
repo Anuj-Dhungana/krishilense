@@ -1,9 +1,16 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { parseAmpisHtml } from "../src/lib/ingestion/parsers/ampis-parser";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import {
+  parseAmpisHtml,
+  parseAmpisHtmlWithDiagnostics,
+} from "../src/lib/ingestion/parsers/ampis-parser";
 import { parseNepaleseNumber, normalizeUnit } from "../src/lib/ingestion/sanitizer";
 import {
+  formatZeroRowsDiagnostics,
   ingestMarketHtml,
+  redactUrlSecrets,
   runMultiMarketIngestion,
   type ActivePriceRecord,
   type CatalogCommodity,
@@ -782,4 +789,279 @@ test("10. AMPIS parser edge cases: multi-category tables, derived midpoint, layo
   assert.equal(state.batches.at(-1)?.status, "PARTIAL");
   assert.equal(state.prices[0].representativePrice, "90.00");
   assert.equal(state.prices[0].priceMeasureType, "MIDPOINT");
+});
+
+function loadFixture(name: string): string {
+  return readFileSync(path.join(process.cwd(), "tests", "fixtures", name), "utf8");
+}
+
+test("11. Sanitized current AMPIS cols-8 multi-category fixture parses Nepali and standard prices accurately", async () => {
+  const html = loadFixture("ampis-market-price-current.html");
+  const { rows, diagnostics } = parseAmpisHtmlWithDiagnostics(html);
+
+  assert.equal(diagnostics.detectedClassification, "DATA_ROWS_EXTRACTED");
+  assert.equal(diagnostics.tableCount, 4); // 1 layout table + 3 data tables
+  assert.equal(diagnostics.matchingCommodityFields, 3);
+  assert.equal(rows.length, 3);
+
+  assert.deepEqual(rows[0], {
+    commodityNameNe: "गोलभेंडा ठुलो (नेपाली)",
+    categoryNe: "तरकारी",
+    unit: "kg",
+    minPrice: 50,
+    maxPrice: 60,
+    avgPrice: 55,
+  });
+  assert.deepEqual(rows[1], {
+    commodityNameNe: "केरा (झापाली)",
+    categoryNe: "फलफूल",
+    unit: "dozen",
+    minPrice: 80,
+    maxPrice: 100,
+    avgPrice: 90,
+  });
+  assert.deepEqual(rows[2], {
+    commodityNameNe: "सुकेको खुर्सानी",
+    categoryNe: "मसला बाली",
+    unit: "kg",
+    minPrice: 500,
+    maxPrice: 550,
+    avgPrice: 531.67,
+  });
+});
+
+test("12. Old AMPIS cols-5 structure and header-mapped Drupal table fallback both remain supported", async () => {
+  const cols5AndHeaderHtml = `
+    <html>
+      <head><title>Agriculture Market Price Information System (AMPIS)</title></head>
+      <body>
+        <table class="cols-5">
+          <caption>तरकारी</caption>
+          <tbody>
+            <tr>
+              <td class="views-field views-field-field-market-rate-commodity">गोलभेंडा ठुलो (नेपाली)</td>
+              <td class="views-field views-field-field-market-rate-unit">के.जी.</td>
+              <td class="views-field views-field-field-market-rate-minimum">४०</td>
+              <td class="views-field views-field-field-market-rate-maximum">५०</td>
+              <td class="views-field views-field-views-conditional-field-1">४५</td>
+            </tr>
+          </tbody>
+        </table>
+        <table class="drupal-plain-table">
+          <thead>
+            <tr>
+              <th>कृषि बजार</th>
+              <th>कृषि उपज</th>
+              <th>ईकाइ</th>
+              <th>न्यूनतम</th>
+              <th>अधिकतम</th>
+              <th>औसत</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>पोखरा</td>
+              <td>केरा (झापाली)</td>
+              <td>दर्जन</td>
+              <td>९०</td>
+              <td>११०</td>
+              <td>१००</td>
+            </tr>
+          </tbody>
+        </table>
+      </body>
+    </html>
+  `;
+
+  const parsed = parseAmpisHtml(cols5AndHeaderHtml);
+  assert.equal(parsed.length, 2);
+  assert.equal(parsed[0].categoryNe, "तरकारी");
+  assert.equal(parsed[0].avgPrice, 45);
+  assert.equal(parsed[1].categoryNe, "तरकारी"); // missing optional caption defaults safely
+  assert.equal(parsed[1].commodityNameNe, "केरा (झापाली)");
+  assert.equal(parsed[1].unit, "dozen");
+  assert.equal(parsed[1].avgPrice, 100);
+});
+
+test("13. Sanitized empty AMPIS filter page returns zero rows, sets AMPIS_NO_DATA_FOR_FILTER, and preserves existing prices", async () => {
+  const existingPrice = {
+    id: 21,
+    marketId: 1,
+    ampisCommodityId: 10,
+    dateAd: "2026-12-09",
+    bsYear: 2083,
+    bsMonth: 8,
+    bsDay: 23,
+    minPrice: "50.00",
+    maxPrice: "60.00",
+    representativePrice: "55.00",
+    priceMeasureType: "ARITHMETIC_MEAN" as const,
+    canonicalUnit: "kg",
+    sourceSystem: "AMPIS",
+    sourceLabel: null,
+    version: 1,
+    isCurrent: true,
+    sourceObservationId: 77,
+    supersededById: null,
+    supersededAt: null,
+    supersededReason: null,
+  };
+
+  const { repo, state } = createFakeRepo({ seedPrices: [existingPrice] });
+  const emptyFixture = loadFixture("ampis-market-price-empty.html");
+  const { rows, diagnostics } = parseAmpisHtmlWithDiagnostics(emptyFixture);
+
+  assert.equal(rows.length, 0);
+  assert.equal(diagnostics.detectedClassification, "AMPIS_NO_DATA_FOR_FILTER");
+  assert.equal(diagnostics.hasExposedFilterForm, true);
+  assert.equal(diagnostics.tableCount, 0);
+
+  const reportedDiagnostics: string[] = [];
+  const summary = await runMultiMarketIngestion({
+    marketSlugs: ["kalimati"],
+    repo,
+    onZeroRowsExtracted: (report) => reportedDiagnostics.push(report),
+    fetchMarketPayload: async () => ({
+      rawPayload: emptyFixture,
+      sourceDatasetIdentifier: "market-price-comparison:23:2083-8-24",
+      storageKey: "ampis/kalimati/2026-12-10",
+      diagnostics: {
+        ampisMarketId: "23",
+        requestedUrl: "https://ampis.gov.np/market-price-comparison?uid_entityreference_filter=23",
+        httpStatus: 200,
+        finalUrl: "https://ampis.gov.np/market-price-comparison?uid_entityreference_filter=23",
+        contentType: "text/html; charset=UTF-8",
+      },
+    }),
+  });
+
+  assert.equal(summary.status, "COMPLETE_FAILURE");
+  assert.equal(summary.exitCode, 1);
+  assert.equal(summary.failedMarkets[0].extractedCount, 0);
+  assert.equal(reportedDiagnostics.length, 1);
+  assert.match(reportedDiagnostics[0], /classification=AMPIS_NO_DATA_FOR_FILTER/);
+  assert.equal(state.prices.length, 1);
+  assert.equal(state.prices[0].isCurrent, true);
+});
+
+test("14. Rejects market-wise comparison cols-4 page, unrelated tables, access-denied HTML, and unexpected structure", async () => {
+  const wiseHtml = loadFixture("ampis-market-wise-comparison.html");
+  const wiseResult = parseAmpisHtmlWithDiagnostics(wiseHtml);
+  assert.equal(wiseResult.rows.length, 0);
+  assert.equal(wiseResult.diagnostics.detectedClassification, "MARKET_COMPARISON_PAGE");
+
+  const accessDeniedHtml = `
+    <html>
+      <head><title>403 Forbidden - Attention Required</title></head>
+      <body>
+        <h1>Access Denied</h1>
+        <p>Please verify you are human to continue.</p>
+        <table><tbody><tr><td class="views-field-field-market-rate-commodity">Fake</td></tr></tbody></table>
+      </body>
+    </html>
+  `;
+  const deniedResult = parseAmpisHtmlWithDiagnostics(accessDeniedHtml);
+  assert.equal(deniedResult.rows.length, 0);
+  assert.equal(deniedResult.diagnostics.detectedClassification, "ACCESS_DENIED_OR_BOT");
+
+  const unexpectedHtml = `
+    <html>
+      <head><title>Maintenance Notice</title></head>
+      <body>
+        <table>
+          <thead><tr><th>Office</th><th>Phone</th><th>Email</th></tr></thead>
+          <tbody><tr><td>Department</td><td>01-5555555</td><td>info@example.gov.np</td></tr></tbody>
+        </table>
+      </body>
+    </html>
+  `;
+  const unexpectedResult = parseAmpisHtmlWithDiagnostics(unexpectedHtml);
+  assert.equal(unexpectedResult.rows.length, 0);
+  assert.equal(unexpectedResult.diagnostics.detectedClassification, "UNEXPECTED_STRUCTURE");
+});
+
+test("15. Missing min, max, or avg values never fabricate prices", async () => {
+  const html = `
+    <html>
+      <body>
+        <table class="cols-8">
+          <tbody>
+            <tr>
+              <td class="views-field-field-market-rate-commodity">गोलभेंडा ठुलो (नेपाली)</td>
+              <td class="views-field-field-market-rate-unit">के.जी.</td>
+              <td class="views-field-field-market-rate-minimum"></td>
+              <td class="views-field-field-market-rate-maximum">60</td>
+              <td class="views-field views-field-views-conditional-field-1">-</td>
+            </tr>
+            <tr>
+              <td class="views-field-field-market-rate-commodity">केरा (झापाली)</td>
+              <td class="views-field-field-market-rate-unit">दर्जन</td>
+              <td class="views-field-field-market-rate-minimum">N/A</td>
+              <td class="views-field-field-market-rate-maximum">N/A</td>
+              <td class="views-field-field-market-rate-average">95</td>
+            </tr>
+          </tbody>
+        </table>
+      </body>
+    </html>
+  `;
+
+  const parsed = parseAmpisHtml(html);
+  assert.equal(parsed.length, 2);
+  assert.equal(parsed[0].minPrice, null);
+  assert.equal(parsed[0].maxPrice, 60);
+  assert.equal(parsed[0].avgPrice, null);
+  assert.equal(parsed[1].minPrice, null);
+  assert.equal(parsed[1].maxPrice, null);
+  assert.equal(parsed[1].avgPrice, 95);
+
+  const { repo, state } = createFakeRepo();
+  const res = await ingestMarketHtml(repo, {
+    marketSlug: "kalimati",
+    sourceAdapter: "AMPIS_PORTAL",
+    sourceSystem: "AMPIS",
+    sourceDatasetIdentifier: "ampis:kalimati",
+    storageKey: "ampis/kalimati/2026-12-10",
+    rawPayload: html,
+    fetchedAt: new Date("2026-12-10T10:00:00Z"),
+    dateAd: "2026-12-10",
+    bsYear: 2083,
+    bsMonth: 8,
+    bsDay: 24,
+  });
+
+  // Row 0 is quarantined (missing min without max); row 1 is accepted with explicit avg=95
+  assert.equal(res.status, "SUCCESS");
+  assert.equal(res.quarantinedCount, 1);
+  assert.equal(res.insertedCount, 1);
+  assert.equal(state.prices[0].representativePrice, "95.00");
+});
+
+test("16. Zero-row diagnostic formatter reports all required metadata without leaking credentials or cookies", () => {
+  const report = formatZeroRowsDiagnostics({
+    marketSlug: "kohalpur",
+    rawPayload:
+      '<html><head><title>AMPIS Error</title></head><body><div>cookie=session123 authorization=Bearer secret_tok_999</div></body></html>',
+    metadata: {
+      ampisMarketId: "12",
+      requestedUrl: "https://user:supersecret@ampis.gov.np/market-price-comparison?uid=12&token=secretValue",
+      httpStatus: 200,
+      finalUrl: "https://ampis.gov.np/login?auth=secretAuth",
+      contentType: "text/html; charset=UTF-8",
+    },
+  });
+
+  assert.match(report, /market=kohalpur ampisMarketId=12/);
+  assert.match(report, /httpStatus=200 contentType=text\/html; charset=UTF-8/);
+  assert.match(report, /title="AMPIS Error"/);
+  assert.match(report, /tables=0 tbodyRows=0 matchingCommodityFields=0/);
+  assert.doesNotMatch(report, /supersecret/);
+  assert.doesNotMatch(report, /secretValue/);
+  assert.doesNotMatch(report, /secretAuth/);
+  assert.doesNotMatch(report, /session123/);
+  assert.doesNotMatch(report, /secret_tok_999/);
+  assert.equal(
+    redactUrlSecrets("postgres://admin:mypassword@db.neon.tech/neondb"),
+    "[REDACTED_CONNECTION_URL]"
+  );
 });

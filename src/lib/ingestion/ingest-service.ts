@@ -3,9 +3,13 @@ import { and, eq } from "drizzle-orm";
 import NepaliDate from "nepali-date-converter";
 import type { PgTransaction } from "drizzle-orm/pg-core";
 import * as schema from "../../db/schema";
-import { parseAmpisHtml, type ParsedCommodityRow } from "./parsers/ampis-parser";
+import {
+  parseAmpisHtml,
+  parseAmpisHtmlWithDiagnostics,
+  type ParsedCommodityRow,
+} from "./parsers/ampis-parser";
 import { normalizeUnit } from "./sanitizer";
-import { formatSafeDbError } from "./db-preflight";
+import { formatSafeDbError, redactSensitiveText } from "./db-preflight";
 
 export type PriceMeasureType =
   | "MIDPOINT"
@@ -59,6 +63,14 @@ export interface QuarantinedRowInput {
   rejectionReason: string;
 }
 
+export interface FetchDiagnosticMetadata {
+  ampisMarketId?: string;
+  requestedUrl?: string;
+  httpStatus?: number;
+  finalUrl?: string;
+  contentType?: string | null;
+}
+
 export interface MarketIngestInput {
   marketSlug: string;
   sourceAdapter: "AMPIS_PORTAL" | "KALIMATI_PORTAL" | "OPEN_DATA_NEPAL_CSV";
@@ -73,6 +85,7 @@ export interface MarketIngestInput {
   bsDay: number;
   priceMeasureType?: PriceMeasureType;
   parsedRows?: ParsedCommodityRow[];
+  diagnostics?: FetchDiagnosticMetadata;
 }
 
 export interface MarketIngestResult {
@@ -86,6 +99,68 @@ export interface MarketIngestResult {
   unchangedCount: number;
   quarantinedCount: number;
   error?: string;
+  diagnosticReport?: string;
+}
+
+const SENSITIVE_QUERY_KEYS = new Set([
+  "token",
+  "secret",
+  "password",
+  "passwd",
+  "pwd",
+  "auth",
+  "authorization",
+  "key",
+  "apikey",
+  "api_key",
+  "cookie",
+  "session",
+  "signature",
+  "sig",
+]);
+
+export function redactUrlSecrets(rawUrl?: string): string {
+  if (!rawUrl) return "N/A";
+  const redactedText = redactSensitiveText(rawUrl.trim());
+  if (redactedText.includes("[REDACTED_CONNECTION_URL]")) {
+    return redactedText;
+  }
+
+  try {
+    const parsed = new URL(redactedText);
+    if (parsed.username) parsed.username = "[REDACTED]";
+    if (parsed.password) parsed.password = "[REDACTED]";
+    for (const key of parsed.searchParams.keys()) {
+      if (SENSITIVE_QUERY_KEYS.has(key.toLowerCase())) {
+        parsed.searchParams.set(key, "[REDACTED]");
+      }
+    }
+    return parsed.toString();
+  } catch {
+    return redactedText;
+  }
+}
+
+export function formatZeroRowsDiagnostics(params: {
+  marketSlug: string;
+  rawPayload: string;
+  metadata?: FetchDiagnosticMetadata;
+}): string {
+  const { diagnostics } = parseAmpisHtmlWithDiagnostics(params.rawPayload);
+  const meta = params.metadata;
+  const lines = [
+    `[AMPIS ZERO-ROW DIAGNOSTICS] market=${params.marketSlug} ampisMarketId=${meta?.ampisMarketId ?? "unknown"}`,
+    `  requestedUrl=${redactUrlSecrets(meta?.requestedUrl)}`,
+    `  httpStatus=${meta?.httpStatus ?? "unknown"} contentType=${redactSensitiveText(meta?.contentType ?? "unknown")} htmlLength=${params.rawPayload.length}`,
+    `  finalUrl=${redactUrlSecrets(meta?.finalUrl)}`,
+    `  title=${JSON.stringify(diagnostics.title)} classification=${diagnostics.detectedClassification}`,
+    `  tables=${diagnostics.tableCount} tbodyRows=${diagnostics.tbodyRowCount} matchingCommodityFields=${diagnostics.matchingCommodityFields} exposedFilterForm=${diagnostics.hasExposedFilterForm}`,
+  ];
+  if (diagnostics.viewEmptyMessage) {
+    lines.push(`  viewEmpty=${JSON.stringify(redactSensitiveText(diagnostics.viewEmptyMessage))}`);
+  }
+  lines.push(`  htmlExcerpt=${JSON.stringify(diagnostics.htmlExcerpt)}`);
+  return lines.join("\n");
 }
 
 export interface MultiMarketIngestSummary {
@@ -371,6 +446,15 @@ export async function ingestValidatedMarketRows(
         quarantined: quarantinedRows,
       });
 
+      const diagnosticReport =
+        extractedCount === 0
+          ? formatZeroRowsDiagnostics({
+              marketSlug: input.marketSlug,
+              rawPayload: input.rawPayload,
+              metadata: input.diagnostics,
+            })
+          : undefined;
+
       return {
         marketSlug: input.marketSlug,
         status: "FAILED",
@@ -382,8 +466,18 @@ export async function ingestValidatedMarketRows(
         unchangedCount: 0,
         quarantinedCount: quarantinedRows.length,
         error: reason,
+        ...(diagnosticReport ? { diagnosticReport } : {}),
       };
     }
+
+    const diagnosticReport =
+      extractedCount === 0
+        ? formatZeroRowsDiagnostics({
+            marketSlug: input.marketSlug,
+            rawPayload: input.rawPayload,
+            metadata: input.diagnostics,
+          })
+        : undefined;
 
     return {
       marketSlug: input.marketSlug,
@@ -395,6 +489,7 @@ export async function ingestValidatedMarketRows(
       unchangedCount: 0,
       quarantinedCount: quarantinedRows.length,
       error: reason,
+      ...(diagnosticReport ? { diagnosticReport } : {}),
     };
   }
 
@@ -565,6 +660,11 @@ export async function ingestMarketHtml(
 
   if (!input.rawPayload || !input.rawPayload.trim()) {
     const reason = `Empty payload received for market ${input.marketSlug}`;
+    const diagnosticReport = formatZeroRowsDiagnostics({
+      marketSlug: input.marketSlug,
+      rawPayload: input.rawPayload ?? "",
+      metadata: input.diagnostics,
+    });
     if (repo.recordFailedBatch) {
       await repo.recordFailedBatch({
         sourceAdapter: input.sourceAdapter,
@@ -587,6 +687,7 @@ export async function ingestMarketHtml(
       unchangedCount: 0,
       quarantinedCount: 0,
       error: reason,
+      diagnosticReport,
     };
   }
 
@@ -613,11 +714,13 @@ export async function runMultiMarketIngestion(options: {
     rawPayload: string;
     sourceDatasetIdentifier: string;
     storageKey: string;
+    diagnostics?: FetchDiagnosticMetadata;
   }>;
   repo: IngestionRepository;
   sourceAdapter?: "AMPIS_PORTAL" | "KALIMATI_PORTAL" | "OPEN_DATA_NEPAL_CSV";
   sourceSystem?: string;
   dateParts?: ReturnType<typeof getNepalDateParts>;
+  onZeroRowsExtracted?: (report: string, result: MarketIngestResult) => void;
 }): Promise<MultiMarketIngestSummary> {
   const {
     marketSlugs,
@@ -626,6 +729,7 @@ export async function runMultiMarketIngestion(options: {
     sourceAdapter = "AMPIS_PORTAL",
     sourceSystem = "AMPIS",
     dateParts = getNepalDateParts(),
+    onZeroRowsExtracted,
   } = options;
 
   const catalog = await repo.loadCatalog();
@@ -665,6 +769,7 @@ export async function runMultiMarketIngestion(options: {
           bsYear: dateParts.bsYear,
           bsMonth: dateParts.bsMonth,
           bsDay: dateParts.bsDay,
+          diagnostics: fetched.diagnostics,
         },
         catalog
       );
@@ -672,6 +777,9 @@ export async function runMultiMarketIngestion(options: {
       if (result.status === "SUCCESS") {
         successfulMarkets.push(result);
       } else {
+        if (result.diagnosticReport && onZeroRowsExtracted) {
+          onZeroRowsExtracted(result.diagnosticReport, result);
+        }
         failedMarkets.push(result);
       }
     } catch (error: unknown) {

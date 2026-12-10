@@ -6,8 +6,11 @@ import {
 } from "../src/lib/ingestion/db-preflight";
 import {
   createDrizzleIngestionRepository,
+  formatZeroRowsDiagnostics,
   getNepalDateParts,
+  redactUrlSecrets,
   runMultiMarketIngestion,
+  type FetchDiagnosticMetadata,
 } from "../src/lib/ingestion/ingest-service";
 import { ensureNodeWebSocket } from "../src/lib/ingestion/node-websocket";
 
@@ -53,12 +56,31 @@ const AMPIS_YEAR_IDS: Record<number, number> = {
   2083: 1614822,
 };
 
+function resolveTargetMarketSlugs(argv: string[]): string[] {
+  const marketArg = argv.find((arg) => arg.startsWith("--market="));
+  if (!marketArg) {
+    return Object.keys(AMPIS_MARKET_IDS);
+  }
+  const requestedSlug = marketArg.slice("--market=".length).trim().toLowerCase();
+  if (!requestedSlug || !AMPIS_MARKET_IDS[requestedSlug]) {
+    throw new Error(
+      `Unsupported --market argument "${requestedSlug}". Valid markets: ${Object.keys(AMPIS_MARKET_IDS).join(", ")}`
+    );
+  }
+  return [requestedSlug];
+}
+
 async function fetchLiveMarketHtml(
+  marketSlug: string,
   ampisId: string,
   bsYear: number,
   bsMonth: number,
   bsDay: number
-): Promise<{ html: string; sourceDatasetIdentifier: string }> {
+): Promise<{
+  html: string;
+  sourceDatasetIdentifier: string;
+  diagnostics: FetchDiagnosticMetadata;
+}> {
   const yearId = AMPIS_YEAR_IDS[bsYear];
   const monthId = AMPIS_MONTH_IDS[bsMonth];
   if (!yearId || !monthId) {
@@ -84,18 +106,42 @@ async function fetchLiveMarketHtml(
     signal: AbortSignal.timeout(25000),
   });
 
+  const diagnostics: FetchDiagnosticMetadata = {
+    ampisMarketId: ampisId,
+    requestedUrl: redactUrlSecrets(targetUrl),
+    httpStatus: response.status,
+    finalUrl: redactUrlSecrets(response.url || targetUrl),
+    contentType: response.headers.get("content-type"),
+  };
+
+  const html = await response.text().catch(() => "");
+
   if (!response.ok) {
+    console.warn(
+      formatZeroRowsDiagnostics({
+        marketSlug,
+        rawPayload: html,
+        metadata: diagnostics,
+      })
+    );
     throw new Error(`AMPIS returned HTTP ${response.status} (${response.statusText}) for market ID ${ampisId}`);
   }
 
-  const html = await response.text();
   if (!html.trim()) {
+    console.warn(
+      formatZeroRowsDiagnostics({
+        marketSlug,
+        rawPayload: "",
+        metadata: diagnostics,
+      })
+    );
     throw new Error(`AMPIS returned an empty HTML response for market ID ${ampisId}`);
   }
 
   return {
     html,
     sourceDatasetIdentifier: `market-price-comparison:${ampisId}:${bsYear}-${bsMonth}-${bsDay}`,
+    diagnostics,
   };
 }
 
@@ -116,13 +162,17 @@ async function runAmpisIngestion() {
 
     const repo = createDrizzleIngestionRepository(workerDb);
     const dateParts = getNepalDateParts();
+    const targetSlugs = resolveTargetMarketSlugs(process.argv.slice(2));
 
     const summary = await runMultiMarketIngestion({
-      marketSlugs: Object.keys(AMPIS_MARKET_IDS),
+      marketSlugs: targetSlugs,
       dateParts,
       repo,
       sourceAdapter: "AMPIS_PORTAL",
       sourceSystem: "AMPIS",
+      onZeroRowsExtracted: (report) => {
+        console.warn(report);
+      },
       fetchMarketPayload: async (slug) => {
         const ampisId = AMPIS_MARKET_IDS[slug];
         if (!ampisId) {
@@ -131,7 +181,8 @@ async function runAmpisIngestion() {
         console.log(
           `🌐 Fetching live rates from AMPIS for ${slug.toUpperCase()} (ID: ${ampisId}, BS ${dateParts.bsYear}-${dateParts.bsMonth}-${dateParts.bsDay})...`
         );
-        const { html, sourceDatasetIdentifier } = await fetchLiveMarketHtml(
+        const { html, sourceDatasetIdentifier, diagnostics } = await fetchLiveMarketHtml(
+          slug,
           ampisId,
           dateParts.bsYear,
           dateParts.bsMonth,
@@ -141,6 +192,7 @@ async function runAmpisIngestion() {
           rawPayload: html,
           sourceDatasetIdentifier,
           storageKey: `ampis/${slug}/${dateParts.dateAdStr}`,
+          diagnostics,
         };
       },
     });

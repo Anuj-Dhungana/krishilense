@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Agriculture Market Price Information System (AMPIS)</title>
+  </head>
+  <body>
+    <header>
+      <table class="layout-nav">
+        <tbody>
+          <tr><td>नेपाल सरकार | कृषि विभाग</td><td>AMPIS</td></tr>
+        </tbody>
+      </table>
+    </header>
+    <main>
+      <div class="view view-bajar-price-list view-id-bajar_price_list view-display-id-page_1">
+        <div class="view-header">
+          <div class="market-title">दैनिक बजार मूल्य सूची</div>
+          <div class="date-label">मिति: मंसिर 24, 2083</div>
+        </div>
+        <div class="view-filters">
+          <form class="views-exposed-form" action="/market-price-comparison" method="get" id="views-exposed-form-bajar-price-list-page-1">
+            <select id="edit-uid-entityreference-filter" name="uid_entityreference_filter">
+              <option value="23" selected="selected">कालीमाटी फलफूल तथा तरकारी बजार विकास समिति</option>
+            </select>
+            <select id="edit-field-market-rate-year-target-id-entityreference-filter" name="field_market_rate_year_target_id_entityreference_filter">
+              <option value="1614822" selected="selected">2083</option>
+            </select>
+            <select id="edit-field-market-rate-month-target-id" name="field_market_rate_month_target_id">
+              <option value="40" selected="selected">मंसिर</option>
+            </select>
+            <select id="edit-field-market-rate-day-target-id" name="field_market_rate_day_target_id">
+              <option value="24" selected="selected">24</option>
+            </select>
+          </form>
+        </div>
+        <div class="view-content">
+          <table class="cols-8">
+            <caption>तरकारी</caption>
+            <thead>
+              <tr>
+                <th class="views-field views-field-field-user-full-name">कृषि बजार</th>
+                <th class="views-field views-field-field-market-rate-month">महिना</th>
+                <th class="views-field views-field-field-market-rate-day-1">गते</th>
+                <th class="views-field views-field-field-market-rate-commodity">कृषि उपज</th>
+                <th class="views-field views-field-field-market-rate-unit">ईकाइ</th>
+                <th class="views-field views-field-field-market-rate-minimum">न्यूनतम</th>
+                <th class="views-field views-field-field-market-rate-maximum">अधिकतम</th>
+                <th class="views-field views-field-views-conditional-field-1">औसत</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td class="views-field views-field-field-user-full-name">कालीमाटी फलफूल तथा तरकारी बजार विकास समिति</td>
+                <td class="views-field views-field-field-market-rate-month">मंसिर</td>
+                <td class="views-field views-field-field-market-rate-day-1">24</td>
+                <td class="views-field views-field-field-market-rate-commodity">गोलभेंडा ठुलो (नेपाली)</td>
+                <td class="views-field views-field-field-market-rate-unit">के.जी.</td>
+                <td class="views-field views-field-field-market-rate-minimum">५०</td>
+                <td class="views-field views-field-field-market-rate-maximum">६०</td>
+                <td class="views-field views-field-views-conditional-field-1">५५.००</td>
+              </tr>
+            </tbody>
+          </table>
+          <table class="cols-8">
+            <caption>फलफूल</caption>
+            <thead>
+              <tr>
+                <th class="views-field views-field-field-user-full-name">कृषि बजार</th>
+                <th class="views-field views-field-field-market-rate-month">महिना</th>
+                <th class="views-field views-field-field-market-rate-day-1">गते</th>
+                <th class="views-field views-field-field-market-rate-commodity">कृषि उपज</th>
+                <th class="views-field views-field-field-market-rate-unit">ईकाइ</th>
+                <th class="views-field views-field-field-market-rate-minimum">न्यूनतम</th>
+                <th class="views-field views-field-field-market-rate-maximum">अधिकतम</th>
+                <th class="views-field views-field-views-conditional-field-1">औसत</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td class="views-field views-field-field-user-full-name">कालीमाटी फलफूल तथा तरकारी बजार विकास समिति</td>
+                <td class="views-field views-field-field-market-rate-month">मंसिर</td>
+                <td class="views-field views-field-field-market-rate-day-1">24</td>
+                <td class="views-field views-field-field-market-rate-commodity">केरा (झापाली)</td>
+                <td class="views-field views-field-field-market-rate-unit">दर्जन</td>
+                <td class="views-field views-field-field-market-rate-minimum">रु. ८०</td>
+                <td class="views-field views-field-field-market-rate-maximum">रु. १००</td>
+                <td class="views-field views-field-views-conditional-field-1">90.00</td>
+              </tr>
+            </tbody>
+          </table>
+          <table class="cols-8">
+            <caption>मसला बाली</caption>
+            <tbody>
+              <tr>
+                <td class="views-field views-field-field-user-full-name">कालीमाटी फलफूल तथा तरकारी बजार विकास समिति</td>
+                <td class="views-field views-field-field-market-rate-month">मंसिर</td>
+                <td class="views-field views-field-field-market-rate-day-1">24</td>
+                <td class="views-field views-field-field-market-rate-commodity">सुकेको खुर्सानी</td>
+                <td class="views-field views-field-field-market-rate-unit">के.जी.</td>
+                <td class="views-field views-field-field-market-rate-minimum">500</td>
+                <td class="views-field views-field-field-market-rate-maximum">550</td>
+                <td class="views-field views-field-views-conditional-field-1">531.67</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </main>
+  </body>
+</html>
